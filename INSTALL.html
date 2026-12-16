@@ -1,0 +1,1703 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Eyes 0.2.2 — Офлайн-конфигуратор установки</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0c0f14;
+      --card: #131820;
+      --bg-subtle: #0f131a;
+      --border: #242d3b;
+      --fg: #e7edf6;
+      --muted: #8c9ab0;
+      --primary: #63a4ff;
+      --primary-fg: #08111f;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --code: #d8e4f5;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        --bg: #f5f7fa;
+        --card: #ffffff;
+        --bg-subtle: #eef2f6;
+        --border: #d4dce6;
+        --fg: #111827;
+        --muted: #556274;
+        --primary: #2563eb;
+        --primary-fg: #ffffff;
+        --success: #059669;
+        --warning: #b45309;
+        --code: #1e293b;
+      }
+    }
+    :root[data-theme="light"] {
+      --bg: #f5f7fa;
+      --card: #ffffff;
+      --bg-subtle: #eef2f6;
+      --border: #d4dce6;
+      --fg: #111827;
+      --muted: #556274;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --success: #059669;
+      --warning: #b45309;
+      --code: #1e293b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    code, pre { font-family: var(--mono); }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 16px 20px 32px; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 8px;
+      background: var(--primary); color: var(--primary-fg);
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .subtitle { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .pill {
+      font-family: var(--mono); font-size: 11px; padding: 2px 7px;
+      border-radius: 5px; border: 1px solid var(--border); color: var(--muted);
+      background: var(--bg-subtle);
+    }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .progress {
+      font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px;
+      padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg-subtle); color: var(--muted);
+    }
+    .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+    .tab-btn {
+      padding: 6px 12px; font-size: 13px; font-weight: 500; border-radius: 7px;
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      cursor: pointer; white-space: nowrap;
+    }
+    .tab-btn:hover { color: var(--fg); background: var(--card); }
+    .tab-btn.active { color: var(--fg); background: var(--card); border-color: var(--border); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; font-size: 12px; font-weight: 500; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--card); color: var(--fg);
+      cursor: pointer; white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--primary); }
+    .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+    .btn-primary:hover { opacity: 0.92; }
+    .grid { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 14px; align-items: start; }
+    @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+    .col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label, .field-label { font-size: 12px; color: var(--muted); }
+    .input {
+      width: 100%; padding: 6px 9px; font-size: 13px; line-height: 1.4;
+      border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--fg); outline: none;
+    }
+    .input.mono { font-family: var(--mono); font-size: 12px; }
+    .input:focus { border-color: var(--primary); }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    @media (max-width: 480px) { .row2 { grid-template-columns: 1fr; } }
+    .stack { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+    .toggle-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 0; border-top: 1px solid var(--border); cursor: pointer; user-select: none; font-size: 12px;
+    }
+    .toggle-row:first-of-type { border-top: none; padding-top: 4px; }
+    .switch { position: relative; width: 34px; height: 19px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; inset: 0; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--bg); transition: 140ms ease;
+    }
+    .slider::before {
+      content: ""; position: absolute; width: 13px; height: 13px; left: 2px; top: 2px;
+      border-radius: 50%; background: var(--muted); transition: 140ms ease;
+    }
+    .switch input:checked + .slider { background: var(--primary); border-color: var(--primary); }
+    .switch input:checked + .slider::before { transform: translateX(15px); background: var(--primary-fg); }
+    .sub-block {
+      margin: 4px 0 8px; padding: 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .hidden { display: none !important; }
+    .step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .step-check { display: flex; align-items: center; gap: 9px; cursor: pointer; min-width: 0; }
+    .check { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; }
+    .step-title { font-size: 14px; font-weight: 600; }
+    .step-done .step-title { text-decoration: line-through; opacity: 0.6; }
+    .step-note { margin: 6px 0 10px; font-size: 12px; color: var(--muted); }
+    .step-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .code-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    }
+    .code-box pre {
+      margin: 0; padding: 11px 13px; font-size: 12px; line-height: 1.55;
+      overflow-x: auto; color: var(--code); white-space: pre;
+    }
+    .banner {
+      font-size: 12px; padding: 9px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg-subtle); color: var(--muted);
+    }
+    .banner strong { color: var(--fg); }
+    .prereq-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .prereq-item { display: flex; align-items: flex-start; gap: 9px; font-size: 13px; cursor: pointer; }
+    .table-wrap { overflow-x: auto; margin-top: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; background: var(--bg-subtle); }
+    .scan-plan { display:grid; gap:12px; min-width:0; }
+    .scan-plan h2 { font-size:15px; color:var(--fg); }
+    .scan-head,.scan-foot { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+    .scan-fields { display:grid; grid-template-columns:1fr 1fr minmax(135px,.5fr); gap:12px; }
+    .scan-plan select { font:inherit; font-weight:500; }
+    .scan-fields .field { min-width:0; }
+    .scan-steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px; background:var(--border); border:1px solid var(--border); border-radius:8px; overflow:hidden; counter-reset:stage; }
+    .scan-steps div { padding:12px; background:var(--bg-subtle); overflow-wrap:anywhere; }
+    .scan-steps b { display:flex; gap:8px; align-items:center; font-size:13px; }
+    .scan-steps b::before { counter-increment:stage; content:counter(stage); color:var(--primary-fg); background:var(--primary); border-radius:50%; width:20px; height:20px; display:grid; place-items:center; flex:none; font-size:11px; }
+    .scan-steps p { margin:6px 0 0; color:var(--muted); font-size:12px; }
+    #scanNotes { font-size:13px; overflow-wrap:anywhere; }
+    .scan-plan details summary { cursor:pointer; color:var(--primary); font-size:13px; }
+    .scan-plan .btn[aria-pressed=true] { color:var(--primary); border-color:var(--primary); }
+    .scan-plan pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+    @media (max-width:740px) {
+      .scan-fields,.scan-steps { grid-template-columns:1fr; }
+      .wrap { padding:10px; }
+      .card { min-width:0; padding:12px; }
+      .tabs { flex-wrap:wrap; }
+      .step-title,.step-note,.pill { overflow-wrap:anywhere; }
+      .btn { white-space:normal; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="card header">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </div>
+        <div>
+          <div class="title-row">
+            <h1 id="pageTitle">Установка Eyes 0.2.2</h1>
+            <span class="pill" id="platformBadge">linux/amd64 · offline</span>
+          </div>
+          <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="progressBadge" class="progress">Выполнено: 0 / 5</span>
+        <button id="btnTheme" type="button" class="btn">Тема</button>
+        <button id="btnReset" type="button" class="btn">Сбросить</button>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="Раздел">
+      <button type="button" class="tab-btn active" data-mode="prereq">До деплоя (пререквизиты и ИБ)</button>
+      <button type="button" class="tab-btn" data-mode="helm">Kubernetes + Helm</button>
+      <button type="button" class="tab-btn" data-mode="argocd">Argo CD (GitOps)</button>
+      <button type="button" class="tab-btn" data-mode="compose">Docker Compose</button>
+      <button type="button" class="tab-btn" data-mode="markdown">INSTALL.md (env-runbook)</button>
+    </nav>
+
+    <section class="card scan-plan" id="manifestPlan" aria-labelledby="planTitle">
+      <div class="scan-head">
+        <div>
+          <h2 id="planTitle">Где собирать манифесты JVM</h2>
+          <p class="subtitle" id="scanAvailability">Для автосканирования проверьте наличие <code>readers/eyes-runner</code> и <code>manifest-scanning.md</code> в распакованном комплекте. В более ранних сборках доступна прямая публикация из CI/CD. Выбор исполнителей можно изменить после входа.</p>
+        </div>
+        <div class="step-actions">
+          <button class="btn" type="button" id="allVm">Всё на Linux / VM</button>
+          <button class="btn" type="button" id="allJenkins">Всё в Jenkins</button>
+        </div>
+      </div>
+      <div class="scan-fields">
+        <div class="field"><label for="scanRuntime">На стендах без манифеста</label>
+          <select class="input" id="scanRuntime"><option value="OFF">Выключено</option><option value="VM">Linux / VM</option><option value="JENKINS">Jenkins</option></select>
+        </div>
+        <div class="field"><label for="scanBuild">После публикации образа</label>
+          <select class="input" id="scanBuild"><option value="OFF">Выключено</option><option value="VM">Linux / VM</option><option value="JENKINS">Jenkins</option></select>
+        </div>
+        <div class="field"><label for="scanThreads">Потоки на все стенды</label>
+          <select class="input" id="scanThreads"><option>1</option><option selected>2</option><option>4</option></select>
+        </div>
+      </div>
+      <div class="scan-steps" id="scanFlow" aria-live="polite"></div>
+      <div id="scanNotes"></div>
+      <details id="planDetails"><summary>Подготовка, запуск и проверка</summary>
+        <div class="code-box" style="margin-top:10px"><pre id="planText"></pre></div>
+      </details>
+      <div class="scan-foot">
+        <div class="subtitle">Файл хранит только выбор исполнителей и число потоков. Примените его в «Подключения → Источники → Автосканирование».</div>
+        <button id="btnPlan" type="button" class="btn btn-primary">Скачать eyes-scan-plan.json</button>
+      </div>
+    </section>
+
+    <!-- Pre-deploy overview -->
+    <section id="prereqLayout" class="col">
+      <div class="card">
+        <h2>Профиль безопасности и архитектура (для DevOps и ИБ)</h2>
+        <div class="code-box" style="margin-top:10px;"><pre>Браузер ──HTTPS──▶ Ingress (TLS)
+                      │ :8080
+                      ▼
+              eyes-console (DMZ, Nginx, UID 101, readOnlyRootFilesystem)
+              • SPA + офлайн-справка /docs.html
+              • прокси /platform/* ──▶ eyes-platform; /platform/actuator/* ──▶ 404
+                      │ :8080 (ClusterIP)
+                      ▼
+              eyes-platform (VLAN, Distroless Native, UID 10001, без sh/JDK)
+              ├──▶ PostgreSQL платформы (:5432, Flyway)
+              └──▶ Источники (только read-only: K8s без Secret, Config Server, БД, Kafka, Redis, S3, IdP)</pre></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Параметр</th><th>Значение по умолчанию в чарте</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Pod Security Standards</td><td><code>Restricted</code> (<code>runAsNonRoot: true</code>, <code>readOnlyRootFilesystem: true</code>, <code>allowPrivilegeEscalation: false</code>, <code>capabilities.drop: [ALL]</code>, <code>seccompProfile: RuntimeDefault</code>)</td></tr>
+              <tr><td>Учётные записи контейнеров</td><td><code>eyes-platform</code>: UID/GID <code>10001</code> · <code>eyes-console</code>: UID/GID <code>101</code> · <code>console</code> без токена SA (<code>automountServiceAccountToken: false</code>)</td></tr>
+              <tr><td>Ресурсы по умолчанию (× 2 реплики, PDB=1)</td><td><code>platform</code> (Native): <code>500m</code> / <code>2</code> CPU, <code>1Gi</code> / <code>2Gi</code> RAM · <code>console</code>: <code>50m</code> / <code>500m</code> CPU, <code>64Mi</code> / <code>256Mi</code> RAM (с учётом 65 MiB tmpfs) · PostgreSQL 15+: от 2 vCPU / 4 GiB RAM</td></tr>
+              <tr><td>Сетевые политики</td><td><code>networkPolicy.enabled: true</code> по умолчанию; 0 запросов в интернет; лицензия проверяется локальной подписью Ed25519</td></tr>
+              <tr><td>Загрузка образов</td><td>Строго по <code>@sha256:...</code> из <code>images.values.yaml</code> (передавайте <code>-f images.values.yaml</code> последним; грузите через <code>skopeo copy --preserve-digests</code>)</td></tr>
+              <tr><td>Сканеры в комплекте</td><td id="readerInventory">Сверьте имена и платформы файлов в разделе readers файла release-native.json.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Оптимальный сайзинг ресурсов по масштабу контура</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Профиль</th><th><code>eyes-platform</code> (Native, 1 под)</th><th><code>eyes-console</code> (1 под)</th><th>PostgreSQL 15+ платформы</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Пилот</strong> (до 30 сервисов, 1–3 стенда)</td><td>1–2 репл. · CPU <code>250m</code> / <code>1</code> · RAM <code>512Mi</code> / <code>1Gi</code> <em>(JVM: 1Gi / 2Gi)</em></td><td>1–2 репл. · CPU <code>50m</code> / <code>200m</code> · RAM <code>64Mi</code> / <code>128Mi</code></td><td>1 vCPU · 2 GiB RAM · SSD от 20 GiB · <code>maxPoolSize: 10</code></td></tr>
+              <tr><td><strong>Стандарт — дефолт чарта</strong> (до 120 сервисов, 10–15 стендов)</td><td>2 репл. · CPU <code>500m</code> / <code>2</code> · RAM <code>1Gi</code> / <code>2Gi</code> <em>(JVM: 1.5Gi / 3Gi)</em></td><td>2 репл. · CPU <code>50m</code> / <code>500m</code> · RAM <code>64Mi</code> / <code>256Mi</code></td><td>2 vCPU · 4 GiB RAM · SSD/NVMe от 50 GiB · <code>maxPoolSize: 10</code></td></tr>
+              <tr><td><strong>Крупный</strong> (120–350+ сервисов, 15–30 стендов, трассы + CI)</td><td>2–3 репл. · CPU <code>1</code> / <code>4</code> · RAM <code>2Gi</code> / <code>4Gi</code> <em>(JVM: 3Gi / 6Gi)</em></td><td>2 репл. · CPU <code>100m</code> / <code>500m</code> · RAM <code>128Mi</code> / <code>256Mi</code></td><td>4 vCPU · 8 GiB RAM · NVMe от 100 GiB · <code>maxPoolSize: 15</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Чеклист пререквизитов до начала установки</h2>
+        <div id="prereqChecks" class="prereq-list"></div>
+      </div>
+
+      <div class="card">
+        <h2>Таблица Kubernetes Secret и ConfigMap</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Объект</th><th>Тип</th><th>Ключи</th><th>Обязательность</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>eyes-database</code></td><td>Secret</td><td><code>username</code>, <code>password</code></td><td>Обязателен до старта (БД платформы)</td></tr>
+              <tr><td><code>eyes-admin</code></td><td>Secret</td><td><code>password</code></td><td>Обязателен до старта (пароль <code>admin</code>)</td></tr>
+              <tr><td><code>eyes-tls</code></td><td>Secret (tls)</td><td><code>tls.crt</code>, <code>tls.key</code></td><td>Обязателен при HTTPS на Ingress</td></tr>
+              <tr><td><code>eyes-registry</code></td><td>Secret (docker-registry)</td><td><code>.dockerconfigjson</code></td><td>Если внутренний реестр требует вход</td></tr>
+              <tr><td><code>corp-root-ca</code></td><td>ConfigMap</td><td><code>*.pem</code></td><td>Если внутренние БД/сервисы/IdP используют внутренний CA</td></tr>
+              <tr><td><code>eyes-license</code></td><td>Secret</td><td><code>license.key</code></td><td>Опционально (переносимый ключ Ultra; либо ввод в UI после старта)</td></tr>
+              <tr><td><code>eyes-oidc</code></td><td>Secret</td><td><code>client-secret</code></td><td>Опционально (корпоративный SSO Keycloak / OIDC)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+        <div>
+          <h2 style="font-size:13px;color:var(--fg);">Перейти к генерации конфигов и команд установки</h2>
+          <p class="subtitle">Выполняйте команды из распакованного каталога комплекта, в котором находится <code>SHA256SUMS</code>.</p>
+        </div>
+        <div class="step-actions">
+          <button type="button" class="btn btn-primary" data-goto="helm">Kubernetes + Helm →</button>
+          <button type="button" class="btn" data-goto="argocd">Argo CD (GitOps) →</button>
+          <button type="button" class="btn" data-goto="compose">Docker Compose (пилот на 1 ВМ) →</button>
+        </div>
+      </div>
+    </section>
+
+    <p id="networkWarning" class="card hidden" role="status" style="color:var(--warning)"></p>
+
+    <!-- Main 2-column configurator -->
+    <div id="interactiveLayout" class="grid hidden">
+      <aside class="col">
+        <div id="k8sParams" class="col">
+          <section class="card">
+            <h2>Реестр и кластер</h2>
+            <div class="stack">
+              <div class="field">
+                <label for="fRegistry">Внутренний OCI-реестр</label>
+                <input id="fRegistry" class="input mono" value="registry.example.test/eyes" />
+              </div>
+              <div class="row2">
+                <div class="field">
+                  <label for="fNamespace">Namespace</label>
+                  <input id="fNamespace" class="input mono" value="eyes" />
+                </div>
+                <div class="field">
+                  <label for="fPullSecret">Pull Secret</label>
+                  <input id="fPullSecret" class="input mono" value="eyes-registry" placeholder="пусто если без auth" />
+                </div>
+              </div>
+              <div class="row2">
+                <div class="field">
+                  <label for="fLoadTool">Источник образов</label>
+                  <select id="fLoadTool" class="input">
+                    <option value="skopeo">skopeo --preserve-digests (архив)</option>
+                    <option value="crane">crane push (архив)</option>
+                    <option value="mirror">Зеркало реестра (без tar.gz)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="fReplicas">Реплики</label>
+                  <select id="fReplicas" class="input">
+                    <option value="2">2 (HA)</option>
+                    <option value="1">1 (пилот)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="fSizing">Профиль ресурсов (requests / limits)</label>
+                <select id="fSizing" class="input">
+                  <option value="standard" selected>Стандарт — дефолт чарта (до 120 сервисов, 10–15 стендов)</option>
+                  <option value="pilot">Пилот (до 30 сервисов, 1–3 стенда)</option>
+                  <option value="large">Крупный (120–350+ сервисов, 15–30 стендов)</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>PostgreSQL платформы</h2>
+            <div class="stack">
+              <div class="field">
+                <label for="fDbUrl">JDBC URL (без пароля; порт пойдёт в NetworkPolicy)</label>
+                <input id="fDbUrl" class="input mono" value="jdbc:postgresql://pg.example.test:5432/eyes?sslmode=verify-full" />
+              </div>
+              <div class="row2">
+                <div class="field">
+                  <label for="fDbCidr">CIDR БД через запятую</label>
+                  <input id="fDbCidr" class="input mono" value="198.51.100.20/32" />
+                </div>
+                <div class="field">
+                  <label for="fDbUser">Пользователь БД</label>
+                  <input id="fDbUser" class="input mono" value="eyes" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="fDbSecret">Имя Secret БД</label>
+                <input id="fDbSecret" class="input mono" value="eyes-database" />
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>Ingress и TLS</h2>
+            <div class="stack">
+              <div class="field">
+                <label for="fHost">Домен консоли</label>
+                <input id="fHost" class="input mono" value="eyes.example.test" />
+              </div>
+              <div class="row2">
+                <div class="field">
+                  <label for="fIngressClass">IngressClass</label>
+                  <input id="fIngressClass" class="input mono" value="haproxy" />
+                </div>
+                <div class="field">
+                  <label for="fTlsSecret">TLS Secret</label>
+                  <input id="fTlsSecret" class="input mono" value="eyes-tls" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="fIngressNs">Namespace ingress-контроллера (consoleFrom)</label>
+                <input id="fIngressNs" class="input mono" value="ingress-nginx" placeholder="пусто = любой peer" />
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>Опции контура (включайте нужное)</h2>
+            <div style="margin-top:6px;">
+              <label class="toggle-row">
+                <span>Переносимый ключ <code>license.key</code> в Secret до старта</span>
+                <span class="switch"><input id="tLicense" type="checkbox" /><span class="slider"></span></span>
+              </label>
+
+              <label class="toggle-row">
+                <span>Корпоративный корневой CA (внутренний TLS)</span>
+                <span class="switch"><input id="tCa" type="checkbox" /><span class="slider"></span></span>
+              </label>
+              <div id="bCa" class="sub-block hidden">
+                <div class="field">
+                  <label for="fCaCm">ConfigMap с PEM-сертификатами</label>
+                  <input id="fCaCm" class="input mono" value="corp-root-ca" />
+                </div>
+              </div>
+
+              <label class="toggle-row">
+                <span>Сегменты узлов VLAN / DMZ и метки Calico</span>
+                <span class="switch"><input id="tSegments" type="checkbox" /><span class="slider"></span></span>
+              </label>
+              <div id="bSegments" class="sub-block hidden">
+                <div class="field">
+                  <label for="fSegKey">Ключ метки узла (nodeSelector)</label>
+                  <input id="fSegKey" class="input mono" value="topology.kubernetes.io/network" />
+                </div>
+                <div class="row2">
+                  <div class="field">
+                    <label for="fVlanVal">Значение для Platform</label>
+                    <input id="fVlanVal" class="input mono" value="vlan" />
+                  </div>
+                  <div class="field">
+                    <label for="fDmzVal">Значение для Console</label>
+                    <input id="fDmzVal" class="input mono" value="dmz" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="fDbLabel">Pod-метка выхода к БД (Calico)</label>
+                  <input id="fDbLabel" class="input mono" value="networking.kubernetes.io/postgres-eyes" placeholder="пусто если не нужна" />
+                </div>
+              </div>
+
+              <label class="toggle-row">
+                <span>Чтение локального кластера K8s (RBAC)</span>
+                <span class="switch"><input id="tK8s" type="checkbox" /><span class="slider"></span></span>
+              </label>
+              <div id="bK8s" class="sub-block hidden">
+                <div class="row2">
+                  <div class="field">
+                    <label for="fStandName">Имя стенда</label>
+                    <input id="fStandName" class="input mono" value="pilot" />
+                  </div>
+                  <div class="field">
+                    <label for="fStandNs">Namespace стенда</label>
+                    <input id="fStandNs" class="input mono" value="apps-pilot" />
+                  </div>
+                </div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);cursor:pointer;">
+                  <input id="tCalico" type="checkbox" class="check" checked />
+                  Читать Calico (<code>crd.projectcalico.org/v1</code>)
+                </label>
+                <label style="font-size:12px"><input class="check" type="checkbox" id="tWatch" /> Следить за изменениями через Kubernetes Watch (добавляет право watch)</label>
+              </div>
+
+              <label class="toggle-row">
+                <span>Корпоративный SSO (Keycloak / OIDC, Ultra)</span>
+                <span class="switch"><input id="tOidc" type="checkbox" /><span class="slider"></span></span>
+              </label>
+              <div id="bOidc" class="sub-block hidden">
+                <div class="field">
+                  <label for="fOidcIssuer">Issuer URL</label>
+                  <input id="fOidcIssuer" class="input mono" value="https://sso.example.test/realms/main" />
+                </div>
+                <div class="field">
+                  <label for="fOidcCidrs">Разрешённые сети OIDC через запятую</label>
+                  <input id="fOidcCidrs" class="input mono" placeholder="203.0.113.7/32, 2001:db8::7/128" />
+                  <span class="subtitle">Укажите CIDR для исходящих запросов к провайдеру. Будет разрешён TCP-порт Issuer URL. Проверьте адреса и порты остальных конечных точек OIDC.</span>
+                </div>
+                <div class="row2">
+                  <div class="field">
+                    <label for="fOidcClient">Client ID</label>
+                    <input id="fOidcClient" class="input mono" value="eyes" />
+                  </div>
+                  <div class="field">
+                    <label for="fOidcDefaultRole">Если нет назначенной роли</label>
+                    <select id="fOidcDefaultRole" class="input">
+                      <option value="" selected>запретить вход</option>
+                      <option value="viewer">viewer</option>
+                      <option value="editor">editor</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <label class="toggle-row">
+                <span>Нестандартный DNS / clusterDomain</span>
+                <span class="switch"><input id="tDns" type="checkbox" /><span class="slider"></span></span>
+              </label>
+              <div id="bDns" class="sub-block hidden">
+                <div class="field">
+                  <label for="fClusterDomain">clusterDomain</label>
+                  <input id="fClusterDomain" class="input mono" value="cluster.local" />
+                </div>
+                <div class="field">
+                  <label for="fResolver">console.resolver</label>
+                  <input id="fResolver" class="input mono" value="kube-dns.kube-system.svc.cluster.local" />
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div id="composeParams" class="col hidden">
+          <section class="card">
+            <h2>Параметры Docker Compose</h2>
+            <div class="stack">
+              <div class="field">
+                <label for="fCompSource">Источник образов</label>
+                <select id="fCompSource" class="input">
+                  <option value="archive" selected>Офлайн-архив (docker load)</option>
+                  <option value="mirror">Зеркало реестра (docker pull, без tar.gz)</option>
+                </select>
+              </div>
+              <div id="bCompMirror" class="field hidden">
+                <label for="fCompRegistry">Внутреннее зеркало реестра</label>
+                <input id="fCompRegistry" class="input mono" value="registry.example.test/eyes" />
+              </div>
+              <div class="row2">
+                <div class="field">
+                  <label for="fCompBind">Bind IP</label>
+                  <input id="fCompBind" class="input mono" value="127.0.0.1" />
+                </div>
+                <div class="field">
+                  <label for="fCompPort">Порт</label>
+                  <input id="fCompPort" class="input mono" value="8090" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="fCompAdmin">Логин администратора</label>
+                <input id="fCompAdmin" class="input mono" value="admin" />
+              </div>
+              <div class="field">
+                <label for="fCompPgImage">Образ PostgreSQL (внутренний реестр в air-gap)</label>
+                <input id="fCompPgImage" class="input mono" value="postgres:16-alpine" />
+              </div>
+              <label class="toggle-row">
+                <span>Передать <code>license.key</code> при старте</span>
+                <span class="switch"><input id="tCompLicense" type="checkbox" /><span class="slider"></span></span>
+              </label>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <main id="stepsContainer" class="col"></main>
+    </div>
+
+    <!-- Markdown Preview -->
+    <section id="markdownLayout" class="card hidden">
+      <div class="step-head" style="padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:10px;">
+        <div>
+          <h2 style="font-size:14px;color:var(--fg);">Персональный env-runbook (Markdown)</h2>
+          <p class="subtitle">Собран под выбранные параметры для терминала, Git или тикета внедрения.</p>
+        </div>
+        <div class="step-actions">
+          <button id="btnCopyMd" type="button" class="btn">Копировать</button>
+          <button id="btnDownloadMd" type="button" class="btn btn-primary">Скачать INSTALL-SITE.md</button>
+        </div>
+      </div>
+      <div class="code-box"><pre id="markdownCode"></pre></div>
+    </section>
+  </div>
+
+  <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
+  <script>
+    const VERSION = '0.2.2'.startsWith('{{') ? '0.2.2' : '0.2.2';
+    const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
+
+    document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
+    document.getElementById('platformBadge').textContent = `${PLATFORMS} · offline`;
+
+    const inventory = document.getElementById('bundleReaders').textContent;
+    const readers = inventory.startsWith('{{') ? null : JSON.parse(inventory);
+    const missingJvm = readers && !readers.jvm
+      ? 'В этой поставке нет JVM-сканера и раннера. Для автосканирования сначала получите комплект с обоими файлами. До этого оставьте оба режима выключенными и публикуйте манифесты из CI/CD.'
+      : '';
+    if (readers) {
+      const files = Object.values(readers).map(reader => reader.file + ' (' + reader.platform + ')');
+      if (readers.jvm) files.push('readers/eyes-runner', 'файлы systemd и Jenkinsfile в readers/ci/');
+      document.getElementById('readerInventory').textContent = files.join(', ') || 'Сканеры не включены.';
+      if (missingJvm) document.getElementById('scanAvailability').textContent = missingJvm;
+    }
+    const STORAGE_KEY = 'eyes-install-wizard-v2:' + VERSION + ':' + PLATFORMS + ':' + Object.keys(readers || {}).sort().join(',');
+    let currentMode = 'prereq';
+    let installMode = 'helm';
+    let checked = {};
+    try { checked = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch { checked = {}; }
+
+    const $ = (id) => document.getElementById(id);
+
+    const PREREQS = [
+      ['architecture', `Архитектура узлов установки совпадает с ${PLATFORMS} из release-native.json. Для Kubernetes проверьте kubectl get nodes -L kubernetes.io/arch.`],
+      ['p1', 'Создана отдельная пустая PostgreSQL 15+ для платформы Eyes и учётная запись с правами DDL (Flyway).'],
+      ['p2', 'Подготовлен внутренний OCI-реестр и Secret авторизации (если реестр закрыт).'],
+      ['p3', 'На рабочей станции / бастионе установлены shasum/sha256sum, skopeo (или crane), kubectl, helm >= 3.12.'],
+      ['p4', 'Выделены DNS-имя, IngressClass и TLS Secret; при внутреннем TLS подготовлен PEM корневого CA.'],
+      ['p5', 'Уточнены CIDR/порт PostgreSQL платформы для NetworkPolicy, namespace ingress-контроллера и метки сегментов VLAN/DMZ (Calico).'],
+      ['p6', 'Проверено, отличается ли DNS-сервис кластера от kube-dns.kube-system.svc.cluster.local / cluster.local.'],
+    ];
+
+    function shQuote(v) {
+      const s = String(v ?? '');
+      return /^[a-zA-Z0-9._/:@=-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
+    }
+
+    function yamlStr(v) {
+      // Helm also reads scalars such as 007 and off as numbers and booleans.
+      return JSON.stringify(String(v ?? ''));
+    }
+
+    function portNumber(value) {
+      return /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535 ? Number(value) : null;
+    }
+
+    function validConsoleHost(host) {
+      return /^(?:\*\.)?[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$/.test(host);
+    }
+
+    function validImageReference(image) {
+      // An @ can introduce an immutable digest, but must never introduce registry credentials.
+      return !image.includes('://') && /^[^@?#\s]+(?:@[a-zA-Z][a-zA-Z0-9+._-]*:[a-fA-F0-9]{32,})?$/.test(image);
+    }
+
+    function validRegistry(registry) {
+      // The chart accepts a registry prefix without a transport scheme or credentials.
+      const match = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::(\d+))?(?:\/[a-z0-9._-]+)*$/.exec(registry);
+      return !!match && (!match[1] || portNumber(match[1]) !== null);
+    }
+
+    function parseDbPort(jdbcUrl) {
+      // One NetworkPolicy port must cover every host in a PostgreSQL failover URL.
+      const m = /^jdbc:postgresql:\/\/([^/?\s]+)\/[^\s]*$/i.exec(jdbcUrl);
+      if (!m || /[?&;](user(name)?|(ssl)?password)=/i.test(jdbcUrl)) return null;
+      const ports = m[1].split(',').map(host => {
+        const parts = /^(?:[\w.-]+|\[[a-f\d:.]+\])(?::(\d+))?$/i.exec(host);
+        return parts ? portNumber(parts[1] ?? '5432') : null;
+      });
+      return ports.every(port => port === ports[0]) ? ports[0] : null;
+    }
+
+    function issuerPort(issuer) {
+      if (!/^https:\/\/[^/@?#\s\\]+(\/[^?#\s\\]*)?$/.test(issuer)) return null;
+      try {
+        return portNumber(new URL(issuer).port || '443');
+      } catch { return null; }
+    }
+
+    function ipAddress(input) {
+      if (input.includes(':')) {
+        const raw = input.startsWith('[') && input.endsWith(']') ? input.slice(1, -1) : input;
+        if (!/^[\da-f.:]+$/i.test(raw)) return null;
+        try { return new URL('https://[' + raw + ']').hostname.slice(1, -1); }
+        catch { return null; }
+      }
+      const octets = input.split('.');
+      return octets.length === 4 && octets.every(n => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) <= 255)
+        ? input : null;
+    }
+
+    function validCidr(cidr) {
+      const match = /^([\da-f.:]+)\/(0|[1-9]\d{0,2})$/i.exec(cidr);
+      const address = match && ipAddress(match[1]);
+      if (!address) return false;
+      const prefix = Number(match[2]);
+      const ipv6 = address.includes(':');
+      if (prefix > (ipv6 ? 128 : 32)) return false;
+      // Check the host bits before writing a rule. A host with /24 could otherwise open its whole subnet.
+      let parts = address.split(ipv6 ? ':' : '.');
+      if (ipv6 && address.includes('::')) {
+        const [left, right] = address.split('::').map(side => side ? side.split(':') : []);
+        parts = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+      }
+      // Kubernetes rejects IPv4-mapped IPv6 network addresses.
+      if (ipv6 && parts.slice(0, 5).every(word => parseInt(word, 16) === 0) && parseInt(parts[5], 16) === 0xffff) return false;
+      const width = ipv6 ? 16 : 8;
+      return parts.every((part, index) => {
+        const hostBits = Math.max(0, Math.min(width, (index + 1) * width - prefix));
+        return parseInt(part, ipv6 ? 16 : 10) % (2 ** hostBits) === 0;
+      });
+    }
+
+    function networkWarning(s) {
+      const targets = [];
+      if (s.dbCidrs.some(cidr => cidr.endsWith('/0'))) targets.push(`PostgreSQL (TCP ${s.dbPort})`);
+      if (s.oidc && s.oidcCidrs.some(cidr => cidr.endsWith('/0'))) targets.push(`OIDC (TCP ${issuerPort(s.oidcIssuer)})`);
+      return targets.length
+        ? `Префикс /0 разрешает исходящие соединения со всеми адресами соответствующей версии IP. Проверьте правило для ${targets.join(' и ')}.`
+        : '';
+    }
+
+    function state() {
+      const dbUrl = $('fDbUrl').value.trim() || 'jdbc:postgresql://pg.example.test:5432/eyes?sslmode=verify-full';
+      return {
+        plan: { version: 1, executor: $('scanRuntime').value, buildExecutor: $('scanBuild').value, parallelism: Number($('scanThreads').value) },
+        watch: $('tK8s').checked && $('tWatch').checked,
+        registry: ($('fRegistry').value.trim() || 'registry.example.test/eyes').replace(/\/+$/, ''),
+        namespace: $('fNamespace').value.trim() || 'eyes',
+        pullSecret: $('fPullSecret').value.trim(),
+        loadTool: $('fLoadTool').value,
+        replicas: Number($('fReplicas').value) || 2,
+        sizing: $('fSizing').value || 'standard',
+        dbUrl,
+        dbPort: parseDbPort(dbUrl),
+        dbCidrs: $('fDbCidr').value.split(',').map(value => value.trim()),
+        dbUser: $('fDbUser').value.trim() || 'eyes',
+        dbSecret: $('fDbSecret').value.trim() || 'eyes-database',
+        host: $('fHost').value.trim() || 'eyes.example.test',
+        ingressClass: $('fIngressClass').value.trim() || 'haproxy',
+        tlsSecret: $('fTlsSecret').value.trim() || 'eyes-tls',
+        ingressNs: $('fIngressNs').value.trim(),
+        license: $('tLicense').checked,
+        ca: $('tCa').checked,
+        caCm: $('fCaCm').value.trim() || 'corp-root-ca',
+        segments: $('tSegments').checked,
+        segKey: $('fSegKey').value.trim() || 'topology.kubernetes.io/network',
+        vlanVal: $('fVlanVal').value.trim() || 'vlan',
+        dmzVal: $('fDmzVal').value.trim() || 'dmz',
+        dbLabel: $('fDbLabel').value.trim(),
+        k8s: $('tK8s').checked,
+        standName: $('fStandName').value.trim() || 'pilot',
+        standNs: $('fStandNs').value.trim() || 'apps-pilot',
+        calico: $('tCalico').checked,
+        oidc: $('tOidc').checked,
+        oidcIssuer: $('fOidcIssuer').value.trim(),
+        oidcCidrs: $('fOidcCidrs').value.split(',').map(value => value.trim()),
+        oidcClient: $('fOidcClient').value.trim() || 'eyes',
+        oidcDefaultRole: $('fOidcDefaultRole').value,
+        dns: $('tDns').checked,
+        clusterDomain: $('fClusterDomain').value.trim() || 'cluster.local',
+        resolver: $('fResolver').value.trim() || 'kube-dns.kube-system.svc.cluster.local',
+        compSource: $('fCompSource').value || 'archive',
+        compRegistry: ($('fCompRegistry').value.trim() || 'registry.example.test/eyes').replace(/\/+$/, ''),
+        compBind: $('fCompBind').value.trim() || '127.0.0.1',
+        compPort: $('fCompPort').value.trim() || '8090',
+        compAdmin: $('fCompAdmin').value.trim() || 'admin',
+        compPgImage: $('fCompPgImage').value.trim() || 'postgres:16-alpine',
+        compLicense: $('tCompLicense').checked,
+      };
+    }
+
+    const SIZING_PROFILES = {
+      pilot: {
+        platform: { reqCpu: '250m', reqMem: '512Mi', limCpu: '"1"', limMem: '1Gi' },
+        console: { reqCpu: '50m', reqMem: '64Mi', limCpu: '200m', limMem: '128Mi' },
+        maxPoolSize: 10,
+      },
+      standard: {
+        platform: { reqCpu: '500m', reqMem: '1Gi', limCpu: '"2"', limMem: '2Gi' },
+        console: { reqCpu: '50m', reqMem: '64Mi', limCpu: '500m', limMem: '256Mi' },
+        maxPoolSize: 10,
+      },
+      large: {
+        platform: { reqCpu: '"1"', reqMem: '2Gi', limCpu: '"4"', limMem: '4Gi' },
+        console: { reqCpu: '100m', reqMem: '128Mi', limCpu: '500m', limMem: '256Mi' },
+        maxPoolSize: 15,
+      },
+    };
+
+    function buildEyesSiteYaml(s) {
+      const sz = SIZING_PROFILES[s.sizing] || SIZING_PROFILES.standard;
+      const L = [];
+      L.push(`# Конфигурация Eyes ${VERSION} для закрытого контура. Проверьте её через helm template.`);
+      L.push('# Передаётся в Helm вместе с images.values.yaml (-f eyes-site.yaml -f images.values.yaml).');
+      L.push('');
+      L.push('image:');
+      L.push(`  registry: ${yamlStr(s.registry)}`);
+      if (s.pullSecret) {
+        L.push('  pullSecrets:');
+        L.push(`    - ${yamlStr(s.pullSecret)}`);
+      }
+      if (s.dns) {
+        L.push('');
+        L.push(`clusterDomain: ${yamlStr(s.clusterDomain)}`);
+      }
+      L.push('');
+      L.push('platform:');
+      L.push('  nativeImage: true');
+      const names = scanEnv(s.plan);
+      if (names.length) {
+        L.push('  extraEnv:');
+        for (const name of names) L.push(`    - name: ${name}`, '      valueFrom:', '        secretKeyRef:',
+          '          name: eyes-scan', `          key: ${name}`);
+      }
+      L.push(`  replicas: ${s.replicas}`);
+      L.push('  resources:');
+      L.push('    requests:');
+      L.push(`      cpu: ${sz.platform.reqCpu}`);
+      L.push(`      memory: ${sz.platform.reqMem}`);
+      L.push('    limits:');
+      L.push(`      cpu: ${sz.platform.limCpu}`);
+      L.push(`      memory: ${sz.platform.limMem}`);
+      if (s.segments) {
+        L.push('  nodeSelector:');
+        L.push(`    ${yamlStr(s.segKey)}: ${yamlStr(s.vlanVal)}`);
+        if (s.dbLabel) {
+          L.push('  podLabels:');
+          L.push(`    ${yamlStr(s.dbLabel)}: enabled`);
+        }
+      }
+      L.push('');
+      L.push('console:');
+      L.push(`  replicas: ${s.replicas}`);
+      L.push('  resources:');
+      L.push('    requests:');
+      L.push(`      cpu: ${sz.console.reqCpu}`);
+      L.push(`      memory: ${sz.console.reqMem}`);
+      L.push('    limits:');
+      L.push(`      cpu: ${sz.console.limCpu}`);
+      L.push(`      memory: ${sz.console.limMem}`);
+      if (s.dns) {
+        L.push(`  resolver: ${yamlStr(s.resolver)}`);
+      }
+      if (s.segments) {
+        L.push('  nodeSelector:');
+        L.push(`    ${yamlStr(s.segKey)}: ${yamlStr(s.dmzVal)}`);
+      }
+      L.push('');
+      L.push('database:');
+      L.push(`  url: ${yamlStr(s.dbUrl)}`);
+      if (sz.maxPoolSize !== 10) L.push(`  maxPoolSize: ${sz.maxPoolSize}`);
+      L.push('  secret:');
+      L.push(`    name: ${yamlStr(s.dbSecret)}`);
+      L.push('    usernameKey: username');
+      L.push('    passwordKey: password');
+      L.push('');
+      L.push('admin:');
+      L.push('  username: admin');
+      L.push('  passwordSecret:');
+      L.push('    name: eyes-admin');
+      L.push('    key: password');
+      L.push('');
+      L.push('auth:');
+      L.push('  requireAuthentication: true');
+      L.push('  localAdminEnabled: true');
+      if (s.oidc) {
+        L.push(`  defaultRole: ${yamlStr(s.oidcDefaultRole)}`);
+        L.push('  oidc:');
+        L.push('    enabled: true');
+        L.push(`    issuerUrl: ${yamlStr(s.oidcIssuer)}`);
+        L.push(`    clientId: ${yamlStr(s.oidcClient)}`);
+        L.push('    clientSecret:');
+        L.push('      name: eyes-oidc');
+        L.push('      key: client-secret');
+        L.push(`    publicUrl: ${yamlStr('https://' + s.host)}`);
+        const claims = ['resource_access.' + s.oidcClient + '.roles', 'realm_access.roles', 'groups'];
+        L.push(`    rolesClaims: ${JSON.stringify(claims)}`);
+        L.push('    roleMapping:');
+        L.push('      eyes-admin: admin');
+        L.push('      eyes-editor: editor');
+        L.push('      eyes-viewer: viewer');
+      }
+      if (s.license) {
+        L.push('');
+        L.push('license:');
+        L.push('  secret:');
+        L.push('    name: eyes-license');
+        L.push('    key: license.key');
+      }
+      if (s.ca) {
+        L.push('');
+        L.push('trust:');
+        L.push(`  configMap: ${yamlStr(s.caCm)}`);
+      }
+      if (s.k8s) {
+        L.push('');
+        L.push(`environment: ${JSON.stringify(s.standName)}`);
+        L.push('kubernetes:');
+        L.push('  enabled: true');
+        if (s.watch) L.push('  changeWatch: true');
+        L.push('  stands:');
+        L.push(`    ${JSON.stringify(s.standName)}: [${JSON.stringify(s.standNs)}]`);
+        if (s.calico) L.push('  calico: true');
+      }
+      L.push('');
+      L.push('ingress:');
+      L.push('  enabled: true');
+      L.push(`  className: ${yamlStr(s.ingressClass)}`);
+      L.push('  hosts:');
+      L.push(`    - ${yamlStr(s.host)}`);
+      if (s.tlsSecret) {
+        L.push('  tls:');
+        L.push(`    - secretName: ${yamlStr(s.tlsSecret)}`);
+        L.push('      hosts:');
+        L.push(`        - ${yamlStr(s.host)}`);
+      }
+      L.push('');
+      const warning = networkWarning(s);
+      if (warning) L.push('# ' + warning);
+      L.push('networkPolicy:');
+      L.push('  enabled: true');
+      L.push('  platformEgress:');
+      const allowEgress = (cidrs, port) => {
+        L.push('    - to:');
+        for (const cidr of cidrs) {
+          L.push('        - ipBlock:', `            cidr: ${yamlStr(cidr)}`);
+        }
+        L.push('      ports:', `        - port: ${port}`, '          protocol: TCP');
+      };
+      allowEgress(s.dbCidrs, s.dbPort);
+      if (s.oidc) allowEgress(s.oidcCidrs, issuerPort(s.oidcIssuer));
+      if (uses(s.plan, 'JENKINS')) {
+        L.push('    # Добавьте здесь разрешённый IP / CIDR и HTTPS-порт Jenkins по правилам вашей сети.');
+      }
+      if (s.ingressNs) {
+        L.push('  consoleFrom:');
+        L.push('    - namespaceSelector:');
+        L.push('        matchLabels:');
+        L.push(`          kubernetes.io/metadata.name: ${yamlStr(s.ingressNs)}`);
+      }
+      return L.join('\n');
+    }
+
+    function verifiedImageCommands(commands) {
+      // Keep errexit in a subshell so a failed check stops the entire pasted block, not the operator's shell.
+      return [
+        '# Из распакованного каталога, в котором находится SHA256SUMS',
+        '(',
+        '  set -e',
+        '  if command -v sha256sum >/dev/null 2>&1; then',
+        '    sha256sum -c SHA256SUMS',
+        '  else',
+        '    shasum -a 256 -c SHA256SUMS',
+        '  fi',
+        ...commands.map(line => '  ' + line),
+        ')',
+      ].join('\n');
+    }
+
+    function buildMirrorImagesValuesCmd(s) {
+      const pRef = shQuote(`${s.registry}/eyes-platform:${VERSION}`);
+      const cRef = shQuote(`${s.registry}/eyes-console:${VERSION}`);
+      return [
+        '# Без распаковки .tar.gz: читает фактические @sha256 из зеркала реестра и создаёт images.values.yaml',
+        '(',
+        '  set -e',
+        '  resolve_digest() {',
+        '    ref="$1"',
+        '    if command -v skopeo >/dev/null 2>&1; then',
+        '      skopeo inspect --format \'{{.Digest}}\' "docker://${ref}"',
+        '    elif command -v crane >/dev/null 2>&1; then',
+        '      crane digest "${ref}"',
+        '    else',
+        '      docker pull "${ref}" >/dev/null',
+        '      repo="${ref%:*}"',
+        '      docker inspect --format \'{{range .RepoDigests}}{{println .}}{{end}}\' "${ref}" | sed -n "s|^${repo}@||p" | head -n 1',
+        '    fi',
+        '  }',
+        `  platform_digest=$(resolve_digest ${pRef})`,
+        `  console_digest=$(resolve_digest ${cRef})`,
+        '  case "$platform_digest" in sha256:[0-9a-f]*) ;; *) echo "Не удалось получить digest eyes-platform" >&2; exit 1 ;; esac',
+        '  case "$console_digest" in sha256:[0-9a-f]*) ;; *) echo "Не удалось получить digest eyes-console" >&2; exit 1 ;; esac',
+        '  cat > images.values.yaml <<EOF',
+        'platform:',
+        '  nativeImage: true',
+        '  image:',
+        '    digest: "${platform_digest}"',
+        'console:',
+        '  image:',
+        '    digest: "${console_digest}"',
+        'EOF',
+        ')',
+      ].join('\n');
+    }
+
+    function buildLoadImagesCmd(s) {
+      if (s.loadTool === 'mirror') return buildMirrorImagesValuesCmd(s);
+      return verifiedImageCommands(s.loadTool === 'crane' ? [
+        `crane push platform-native.oci.tar ${shQuote(`${s.registry}/eyes-platform:${VERSION}`)}`,
+        `crane push console.oci.tar ${shQuote(`${s.registry}/eyes-console:${VERSION}`)}`,
+        `if [ -f scanner.oci.tar ]; then crane push scanner.oci.tar ${shQuote(`${s.registry}/eyes-scanner:${VERSION}`)}; fi`,
+      ] : [
+        `skopeo copy --preserve-digests oci-archive:platform-native.oci.tar \\`,
+        `  ${shQuote(`docker://${s.registry}/eyes-platform:${VERSION}`)}`,
+        `skopeo copy --preserve-digests oci-archive:console.oci.tar \\`,
+        `  ${shQuote(`docker://${s.registry}/eyes-console:${VERSION}`)}`,
+        `if [ -f scanner.oci.tar ]; then skopeo copy --preserve-digests oci-archive:scanner.oci.tar ${shQuote(`docker://${s.registry}/eyes-scanner:${VERSION}`)}; fi`,
+      ]);
+    }
+
+    function buildSecretsCmd(s) {
+      const ns = shQuote(s.namespace);
+      const L = [
+        `kubectl create namespace ${ns} --dry-run=client -o yaml | kubectl apply -f -`,
+        '',
+        '# 1. Доступ к персональной PostgreSQL платформы (обязательно)',
+        `kubectl -n ${ns} create secret generic ${shQuote(s.dbSecret)} \\`,
+        `  --from-literal=username=${shQuote(s.dbUser)} \\`,
+        `  --from-literal=password='<пароль-бд-платформы>'`,
+        '',
+        '# 2. Пароль первичного администратора (обязательно)',
+        `kubectl -n ${ns} create secret generic eyes-admin \\`,
+        `  --from-literal=password='<стойкий-пароль-админа>'`,
+      ];
+      const names = scanEnv(s.plan);
+      if (names.length) {
+        L.push('', '# Подготовьте файлы в защищённом каталоге без перевода строки в конце.',
+          `kubectl -n ${ns} create secret generic eyes-scan \\`,
+          names.map(name => `  --from-file=${name}=/secure/eyes/${name}`).join(' \\\n'));
+      }
+      if (s.license) {
+        L.push('', '# 3. Переносимый ключ Ultra (в текущем или родительском каталоге)',
+          'LICENSE_PATH=./license.key; [ -f "$LICENSE_PATH" ] || LICENSE_PATH=../license.key',
+          `kubectl -n ${ns} create secret generic eyes-license \\`,
+          '  --from-file=license.key="$LICENSE_PATH"');
+      }
+      if (s.ca) {
+        L.push('', '# Корпоративный корневой CA (публичные .pem-сертификаты)',
+          `kubectl -n ${ns} create configmap ${shQuote(s.caCm)} \\`,
+          '  --from-file=corp-ca.pem=/path/to/corp-root-ca.pem');
+      }
+      if (s.oidc) {
+        L.push('', '# Секрет confidential-клиента Keycloak / OIDC',
+          `kubectl -n ${ns} create secret generic eyes-oidc \\`,
+          "  --from-literal=client-secret='<oidc-client-secret>'");
+      }
+      return L.join('\n');
+    }
+
+    function buildHelmInstallCmd(s) {
+      const ns = shQuote(s.namespace);
+      const chartExpr = s.loadTool === 'mirror' ? '"$CHART_REF"' : `./eyes-${VERSION}.tgz`;
+      const L = [];
+      if (s.loadTool === 'mirror') {
+        L.push(`CHART_REF=./eyes-${VERSION}.tgz`, '[ -f "$CHART_REF" ] || CHART_REF=./deploy/helm/eyes', '');
+      }
+      if (s.k8s) {
+        L.push(`# Выгрузка RBAC для ИБ (get/list${s.watch ? '/watch' : ''}, без Secret)`,
+          `helm template eyes ${chartExpr} -n ${ns} \\`,
+          '  -f eyes-site.yaml -f images.values.yaml \\',
+          '  --show-only templates/rbac.yaml > eyes-rbac-for-sec.yaml', '');
+      }
+      L.push('# Сухая проверка схемы values.schema.json и манифестов',
+        `helm template eyes ${chartExpr} -n ${ns} \\`,
+        '  -f eyes-site.yaml -f images.values.yaml > /dev/null', '',
+        '# Установка (images.values.yaml последним — зафиксированные дайджесты всегда имеют приоритет)',
+        `helm upgrade --install eyes ${chartExpr} \\`,
+        `  --namespace ${ns} --create-namespace \\`,
+        '  -f eyes-site.yaml -f images.values.yaml --wait');
+      return L.join('\n');
+    }
+
+    function buildArgoCdAppYaml(s) {
+      return [
+        'apiVersion: argoproj.io/v1alpha1',
+        'kind: Application',
+        'metadata:',
+        '  name: eyes',
+        '  namespace: argocd',
+        'spec:',
+        '  project: default',
+        '  sources:',
+        // With chart set, Argo CD needs a Helm repository. An oci:// URL selects a standalone OCI artifact.
+        `    - repoURL: ${yamlStr(s.registry + '/charts')}`,
+        '      chart: eyes',
+        `      targetRevision: ${VERSION}`,
+        '      helm:',
+        '        valueFiles:',
+        '          - $values/eyes/eyes-site.yaml',
+        '          - $values/eyes/images.values.yaml',
+        '    - repoURL: https://git.example.test/platform/gitops.git',
+        '      targetRevision: main',
+        '      ref: values',
+        '  destination:',
+        '    server: https://kubernetes.default.svc',
+        `    namespace: ${yamlStr(s.namespace)}`,
+        '  syncPolicy:',
+        '    automated: {}',
+        '    syncOptions:',
+        '      - CreateNamespace=true',
+      ].join('\n');
+    }
+
+    const probeTools = 'Для автоматической проверки нужны curl и один из инструментов — jq или python3.';
+
+    function consoleProbe(url) {
+      return [
+        '  if ! command -v jq >/dev/null && ! command -v python3 >/dev/null; then',
+        `    echo 'Для автоматической проверки JSON нужен jq или python3. Проверьте готовность и вход вручную по INSTALL.md.' >&2`,
+        '    exit 1',
+        '  fi',
+        '  check_json() {',
+        '    if command -v jq >/dev/null; then',
+        `      jq -es --argjson expected "$1" 'length == 1 and (.[0] | type == "object" and (. + $expected == .))' >/dev/null 2>&1`,
+        '    else',
+        `      python3 -I -S -c 'import json, sys`,
+        'data, expected = json.load(sys.stdin), json.loads(sys.argv[1])',
+        'ok = isinstance(data, dict) and all(type(data.get(k)) is type(v) and data[k] == v for k, v in expected.items())',
+        `sys.exit(0 if ok else 1)' "$1" 2>/dev/null`,
+        '    fi',
+        '  }',
+        '  check_console() {',
+        `    auth=$(curl --max-time 5 -fsS -w '\\n%{http_code}' ${shQuote(url + '/platform/api/platform/auth/me')}) || return 1`,
+        '    case "$auth" in *200) ;; *) return 1 ;; esac',
+        `    printf '%s\\n' "\${auth%200}" | check_json '{"requireAuthentication":true,"signInAvailable":true}' || return 1`,
+        `    docs=$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' ${shQuote(url + '/docs.html')}) || return 1`,
+        '    [ "$docs" = 200 ]',
+        '  }',
+      ];
+    }
+
+    function buildVerifyCmd(s) {
+      const ns = shQuote(s.namespace);
+      const url = `https://${s.host}`;
+      return [
+        '(',
+        '  set -e',
+        `  kubectl -n ${ns} rollout status deploy/eyes-platform`,
+        `  kubectl -n ${ns} rollout status deploy/eyes-console`,
+        ...consoleProbe(url),
+        '  if ! check_console; then',
+        `    echo 'Проверьте доступность входа, обязательность аутентификации и ответ /docs.html.' >&2`,
+        '    exit 1',
+        '  fi',
+        `  health=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' ${shQuote(url + '/platform/actuator/health')})`,
+        `  if [ "$health" != 404 ]; then echo "Для /platform/actuator/health ожидается HTTP 404, получен $health." >&2; exit 1; fi`,
+        `  echo 'Проверки пройдены. Откройте консоль, войдите и перейдите в раздел «Подключения».'`,
+        ')',
+      ].join('\n');
+    }
+
+    const executorLabel = { OFF: 'Выключено', VM: 'Linux / VM', JENKINS: 'Jenkins' };
+    const uses = (p, mode) => p.executor === mode || p.buildExecutor === mode;
+    function scanEnv(p) {
+      const names = [];
+      if (p.buildExecutor !== 'OFF') names.push('EYES_SCAN_EVENT_TOKEN');
+      if (uses(p, 'JENKINS')) names.push('EYES_SCAN_JENKINS_JOB', 'EYES_SCAN_JENKINS_USER', 'EYES_SCAN_JENKINS_TOKEN');
+      return names;
+    }
+
+    function scanInstructions(s, mode) {
+      const p = s.plan;
+      const runtime = p.executor !== 'OFF', builds = p.buildExecutor !== 'OFF';
+      const compose = mode === 'compose';
+      const base = compose || !validConsoleHost(s.host) ? 'https://<адрес-прокси-Eyes>/platform' : 'https://' + s.host + '/platform';
+      const lines = [
+        'На стендах без манифеста — ' + executorLabel[p.executor],
+        'После публикации образа — ' + executorLabel[p.buildExecutor],
+        'Общий лимит потоков — ' + p.parallelism,
+        '', 'ДО УСТАНОВКИ',
+      ];
+      if (missingJvm) lines.push(missingJvm);
+      if ((runtime || builds) && readers?.jvm) lines.push('Платформа исполняемого файла eyes-reader-jvm — ' + readers.jvm.platform + '.');
+      const standCheck = [
+        'В «Подключения → Источники» укажите адрес Kubernetes API, доступный из Eyes, CA и токен чтения.',
+        'Для новых стендов не ограничивайте источник стендом default. Укажите по одной строке на стенд, например',
+        'qa-east=pilot-blue',
+        'qa-west=pilot-green',
+        'Слева имя стенда в Eyes, справа namespace. Для двух кластеров укажите свою строку в каждом подключении.',
+        'Нажмите «Проверить», сохраните и дождитесь свежего чтения. Сверьте готовые реплики и imageID с kubectl.',
+        'Откройте «Стенды и версии → Только расхождения». Проверьте версии, образы и отсутствие сервисов.',
+        'Если используете Argo CD, добавьте его в «Подключения → Источники» по HTTPS с токеном чтения и при необходимости CA.',
+        'Проверьте черновик. Для каждого назначения выберите стенд. При использовании Strimzi включите сверку KafkaConnector.',
+        'Сохраните подключение. В «Карта → Сеть → Argo CD» сверьте приложение, namespace, здоровье и историю для каждого стенда.',
+        'После публикации дождитесь свежего чтения настроек. Если адрес БД всё ещё отсутствует, сверьте переменную в манифесте и pod.',
+        'Проведите операцию с известным ID. Дождитесь передачи всех частей трассы, затем сверьте связи.',
+        'Задачи Kubernetes без связи с сервисом отображаются отдельно. При отказе источника проверьте время чтения.',
+      ];
+      if (!runtime && !builds) return [...lines,
+        'Автосканирование выключено. Можно подключить его позже или публиковать манифесты напрямую из CI/CD.',
+        'При прямой публикации в стенд сравните digest с образом готового pod. Укажите dryRun=false. После публикации и отката проверьте digest в реестре манифестов выбранного стенда.',
+        'Путь в консоли — Подключения → Источники → Автосканирование → Настроить.',
+        'На работающей установке загрузите план и сохраните его, чтобы остановить выдачу новых заданий.',
+        'Принятые задания могут завершиться. Манифесты останутся в каталоге.', '', 'ПОСЛЕ ПЕРВОГО ВХОДА', ...standCheck].join('\n');
+      if (runtime) lines.push('• Подготовьте доступ Eyes → Kubernetes API с правами чтения Pod и imageID в нужных namespace.',
+        '  Для внешнего кластера разрешите исходящий трафик Eyes до его API. Создание Job не требуется.');
+      if (builds) lines.push('• Для уведомлений после push задайте отдельный секрет EYES_SCAN_EVENT_TOKEN в Eyes и у отправителя.',
+        '  Подключите обработчик реестра или шаг сборки. Преобразуйте событие в JSON Eyes.');
+      if (uses(p, 'JENKINS')) lines.push('• Eyes → HTTPS Jenkins. Нужны EYES_SCAN_JENKINS_JOB (URL джобы без /buildWithParameters),',
+        '  EYES_SCAN_JENKINS_USER и EYES_SCAN_JENKINS_TOKEN. Разрешите чтение и запуск этой джобы.',
+        '  Добавьте точный адрес и порт Jenkins в разрешённые исходящие соединения Eyes' + (compose ? '.' : ' и networkPolicy.platformEgress.'));
+      if (scanEnv(p).length) lines.push(compose
+        ? '• Перед docker compose up экспортируйте перечисленные переменные из менеджера секретов.'
+        : '• Подготовьте Secret eyes-scan до старта платформы. Ссылки добавлены в eyes-site.yaml.');
+      if (compose) lines.push('• Для удалённого раннера настройте HTTPS-прокси к консоли. Локальный HTTP доступен только через 127.0.0.1.');
+      lines.push('• Исполнитель → Eyes и реестр по HTTPS. Разрешите pull только нужных репозиториев.',
+        `  Вариант в контейнере (без установки Python на хост): образ <реестр>/eyes-scanner:${VERSION} (аргумент listen или drain; CA смонтируйте в /etc/eyes/ca, в sources не указывайте reader и workDir).`,
+        '  Вариант bare-metal из архива: установите Python 3.11+, readers/eyes-runner и readers/eyes-reader-jvm в /opt/eyes/bin/.',
+        '  В файле источников укажите разрешённые репозитории и путь к готовому JAR. См. manifest-scanning.md.',
+        '', 'ПОСЛЕ ПЕРВОГО ВХОДА', ...standCheck, '',
+        '1. Откройте Подключения → Источники → Автосканирование → Настроить.',
+        ...(runtime ? ['   Сохраните подключение Kubernetes и дождитесь первого чтения Pod и imageID.'] : []),
+        '2. Нажмите «Загрузить план», выберите eyes-scan-plan.json или задайте значения вручную.',
+        '3. Выпустите ключ раннера и сохраните его в защищённом хранилище исполнителя.',
+        '   EYES_PLATFORM_URL=' + base);
+      if (uses(p, 'VM')) lines.push(
+        `   Контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:${VERSION} с командой listen --parallel 2,`,
+        '   переменными EYES_PLATFORM_URL и EYES_RUNNER_TOKEN, файлом источников в /etc/eyes/sources и CA в /etc/eyes/ca.',
+        '   Bare-metal Linux / VM — создайте пользователя и группу eyes-runner. Установите readers/ci/eyes-runner.service',
+        '   в /etc/systemd/system/, задайте в нём EYES_PLATFORM_URL. Файлы /etc/eyes/runner-token и /etc/eyes/sources',
+        '   должны быть доступны только администратору службы. Выполните sudo systemctl daemon-reload',
+        '   и sudo systemctl enable --now eyes-runner. Раннер сам ждёт задания по исходящему HTTPS.',
+        '   Для очистки после аварии без запуска раннера установите readers/ci/eyes-cleanup.service и',
+        '   readers/ci/eyes-cleanup.timer в /etc/systemd/system/. Сверьте пользователя и путь workDir',
+        '   в службе очистки с настройками раннера. Права на каталог — 0700. Затем выполните',
+        '   sudo systemctl daemon-reload && sudo systemctl enable --now eyes-cleanup.timer',
+        '   Проверьте расписание командой systemctl list-timers eyes-cleanup.timer.');
+      if (uses(p, 'JENKINS')) lines.push('   Jenkins — создайте одну Pipeline job по readers/ci/Jenkinsfile.scan. Задайте DISPATCH_ID типа String,',
+        '   адрес Eyes, метку агента и Credentials. Расписание не требуется.');
+      lines.push('4. Проверьте оба режима, фильтры и общий лимит. Нажмите «Сохранить».');
+      if (builds) lines.push('5. После push отправьте POST ' + base + '/api/platform/scans/builds',
+        '   Authorization: Bearer <ключ уведомлений>   Content-Type: application/json',
+        '   {"service":"orders","image":"registry.example.org/shop/orders:dev","imageDigest":"sha256:<64 hex>"}',
+        '   Передайте настоящий digest платформенного образа. HTTP 202 означает приём события. Дождитесь «Готово» в журнале.');
+      if (runtime) lines.push('• В «Настройки → Автосканирование» дождитесь первого полного чтения Kubernetes. Проверьте каждый стенд отдельно.',
+        '• Нажмите индикатор на текущей карте. Дробь показывает готовые сервисы. В строке «Сборки» при обновлении могут быть две версии одного сервиса.',
+        '• Сверьте digest с imageID готового пода. Новый digest без манифеста попадёт в очередь даже при пропуске события.');
+      else lines.push('• Пропущенное уведомление не восстанавливается при выкладке, пока сбор на стендах выключен.');
+      lines.push('• После завершения всех заданий проверьте workDir на агенте. Раннер удаляет свои папки eyes-scan-* после обработки. После аварийной остановки проверьте остатки вручную.');
+      lines.push('• Версия на карте сменится после подтверждения digest в Kubernetes. Повторное событие не создаёт второй скан.',
+        '', 'СМЕНА РЕЖИМА', 'Подготовьте нового исполнителя, измените выбор и сохраните. Дождитесь завершения принятых заданий.',
+        'Переустановка Eyes не требуется. Изменение переменных окружения бэкенда требует обновить его конфигурацию и перезапустить.');
+      return lines.join('\n');
+    }
+
+    function renderPlan(s) {
+      const p = s.plan, live = p.executor !== 'OFF', push = p.buildExecutor !== 'OFF';
+      const flow = $('scanFlow');
+      flow.replaceChildren();
+      for (const [title, info] of [
+        ['Обнаружение', live && push ? 'Kubernetes сообщает, что запущено. Реестр или CI сообщает о новых образах.'
+          : live ? 'Eyes получает фактические imageID из Kubernetes.' : push ? 'Реестр или CI сообщает Eyes о публикации образа.' : 'Автосканирование пока выключено. Его можно включить после установки.'],
+        ['Проверка в Eyes', live || push ? 'Eyes сверяет сервис и digest с каталогом. Одинаковые задания объединяются.' : 'При прямой публикации Eyes получает готовый манифест.'],
+        ['Сбор манифеста', [live && 'На стендах — ' + executorLabel[p.executor] + '.', push && 'Новые образы — ' + executorLabel[p.buildExecutor] + '.'].filter(Boolean).join(' ') || 'Раннер и ключи для него пока не нужны.'],
+        ['Результат', live || push ? 'Результат сохраняется в каталоге. На карте появится подтверждённая Kubernetes версия.' : 'Проверьте подключения источников. Манифесты можно добавить позже.']
+      ]) {
+        const step = document.createElement('div'), b = document.createElement('b'), text = document.createElement('p');
+        b.textContent = title;
+        text.textContent = info;
+        step.append(b, text);
+        flow.appendChild(step);
+      }
+      $('allVm').setAttribute('aria-pressed', String(p.executor === 'VM' && p.buildExecutor === 'VM'));
+      $('allJenkins').setAttribute('aria-pressed', String(p.executor === 'JENKINS' && p.buildExecutor === 'JENKINS'));
+      $('scanNotes').textContent = [
+        uses(p, 'VM') && 'На VM работает служба eyes-runner. Ей нужны исходящие подключения к Eyes и реестру.',
+        uses(p, 'JENKINS') && 'Разрешите Eyes запуск одной джобы Jenkins по HTTPS. Подготовьте API-токен.',
+        push && 'Для сборки до деплоя настройте уведомление после push с отдельным ключом.',
+        !live && push && 'При пропуске события сканирования на стенде не будет.',
+        live && !push && 'Новые образы проверяются при появлении на стенде.'
+      ].filter(Boolean).join(' ');
+      $('scanNotes').classList.toggle('hidden', !live && !push);
+      $('planText').textContent = scanInstructions(s, installMode);
+      $('btnPlan').onclick = () => downloadFile('eyes-scan-plan.json', JSON.stringify(p, null, 2) + '\n');
+    }
+
+    function buildMarkdownRunbook(s) {
+      const mode = { helm: 'Kubernetes + Helm', argocd: 'Argo CD', compose: 'Docker Compose' }[installMode];
+      const [preparation, activation] = scanInstructions(s, installMode).split('ПОСЛЕ ПЕРВОГО ВХОДА');
+      const lines = [`# Установка Eyes ${VERSION} · ${mode}`, '', '## Выбор исполнителей', '',
+        'Сохраните этот блок как `eyes-scan-plan.json`. Загрузите его в консоли после входа.', '',
+        '```json', JSON.stringify(s.plan, null, 2), '```', '',
+        '## Подготовка к сбору манифестов', '', '```text', preparation.trim(), '```', ''];
+      for (const step of getSteps(s, installMode, false)) {
+        lines.push('## ' + step.title, '', step.note, '', '```' + (step.id === 'k3' ? 'yaml' : step.id === 'k4a' ? 'text' : 'bash'), step.code, '```', '');
+      }
+      if (activation) lines.push('## После первого входа', '', '```text', activation.trim(), '```', '');
+      return lines.join('\n');
+    }
+
+    function getSteps(s, mode = installMode, includeScan = true) {
+      const last = (number) => includeScan ? [{
+        id: 'scan-' + mode + '-' + [s.plan.executor,s.plan.buildExecutor,s.plan.parallelism].join('-'),
+        title: number + '. Подключить сбор манифестов',
+        note: 'Откройте «Подключения → Источники → Автосканирование». План применяется только после сохранения в консоли.',
+        code: scanInstructions(s, mode),
+        download: {filename: 'eyes-scan-plan.json', content: JSON.stringify(s.plan, null, 2) + '\n'},
+      }] : [];
+      if (mode === 'compose') {
+        const bind = ipAddress(s.compBind);
+        const localHost = bind === '0.0.0.0' ? '127.0.0.1' : bind === '::' ? '::1' : bind;
+        const host = localHost.includes(':') && !localHost.startsWith('[') ? `[${localHost}]` : localHost;
+        const localUrl = `http://${host}:${s.compPort}`;
+        const compMirror = s.compSource === 'mirror';
+        const compPlatformImg = compMirror ? `${s.compRegistry}/eyes-platform:${VERSION}` : `eyes-platform:${VERSION}`;
+        const compConsoleImg = compMirror ? `${s.compRegistry}/eyes-console:${VERSION}` : `eyes-console:${VERSION}`;
+        const up = [
+          ...scanEnv(s.plan).map(name => `: "\${${name}:?Set ${name}}"`),
+          ...(s.compLicense ? ['LICENSE_PATH=./license.key; [ -f "$LICENSE_PATH" ] || LICENSE_PATH=../license.key', 'LICENSE_KEY=$(cat "$LICENSE_PATH") && export LICENSE_KEY', ': "${LICENSE_KEY:?Проверьте файл license.key}"'] : []),
+          `EYES_PLATFORM_IMAGE=${shQuote(compPlatformImg)} \\`,
+          `EYES_CONSOLE_IMAGE=${shQuote(compConsoleImg)} \\`,
+        ];
+        if (s.compPgImage !== 'postgres:16-alpine') {
+          up.push(`EYES_POSTGRES_IMAGE=${shQuote(s.compPgImage)} \\`);
+        }
+        up.push(
+          `EYES_BIND=${shQuote(s.compBind)} \\`,
+          `EYES_PORT=${shQuote(s.compPort)} \\`,
+          `EYES_ADMIN_USER=${shQuote(s.compAdmin)} \\`,
+        );
+        up.push('docker compose --env-file .env -f compose.yaml up -d --wait --wait-timeout 180');
+        return [
+          compMirror ? {
+            id: 'c1',
+            title: '1. Загрузка образов из корпоративного зеркала',
+            note: 'Архив .tar.gz не требуется. Выполните в каталоге с compose.yaml.',
+            code: [
+              `docker pull ${shQuote(compPlatformImg)}`,
+              `docker pull ${shQuote(compConsoleImg)}`,
+            ].join('\n'),
+          } : {
+            id: 'c1',
+            title: '1. Проверка SHA256SUMS и загрузка образов',
+            note: 'Выполните из распакованного каталога. Все строки проверки должны получить OK. Команды присвоят теги загруженным образам.',
+            code: verifiedImageCommands([
+              'platform_load=$(docker load -i platform-native.oci.tar)',
+              `docker tag "\${platform_load##* }" eyes-platform:${VERSION}`,
+              'console_load=$(docker load -i console.oci.tar)',
+              `docker tag "\${console_load##* }" eyes-console:${VERSION}`,
+            ]),
+          },
+          {
+            id: 'c2',
+            title: '2. Запуск стека (PostgreSQL + Platform + Console)',
+            note: 'Проверьте docker compose version и наличие --wait и --wait-timeout в docker compose up --help. При первом запуске создайте .env рядом с compose.yaml. Храните в нём пароли и теги образов. При повторном запуске используйте существующий файл и повторите команду запуска с выбранными параметрами.',
+            code: [
+              '# При первом запуске в новом каталоге (нужен openssl):',
+              '(',
+              `  set -eC`,
+              `  umask 077`,
+              `  admin_pw=$(openssl rand -hex 24)`,
+              `  db_pw=$(openssl rand -hex 24)`,
+              '  {',
+              `    printf 'EYES_ADMIN_PASSWORD=%s\\nEYES_DB_PASSWORD=%s\\n' "$admin_pw" "$db_pw"`,
+              `    printf '%s\\n' ${shQuote('EYES_PLATFORM_IMAGE=' + compPlatformImg)} ${shQuote('EYES_CONSOLE_IMAGE=' + compConsoleImg)}`,
+              '  } > .env',
+              ')',
+              '', '# Запуск с настройками из .env:', ...up,
+            ].join('\n'),
+          },
+          {
+            id: 'c3',
+            title: '3. Проверка готовности',
+            note: `${probeTools} После перезапуска статус контейнеров может обновиться раньше, чем заработает API. Команда проверит готовность платформы и БД, вход и справку. Дождитесь сообщения о доступности входа. Откройте ${localUrl} на хосте Docker, войдите под именем ${s.compAdmin} с паролем EYES_ADMIN_PASSWORD из .env и откройте «Подключения». При ошибке проверьте docker compose logs --tail=80 platform postgres console.`,
+            code: [
+              'docker compose --env-file .env -f compose.yaml ps',
+              '(',
+              ...consoleProbe(localUrl),
+              '  attempt=1',
+              '  until readiness=$(docker compose --env-file .env -f compose.yaml exec -T console wget -T 3 -qO- http://platform:8080/actuator/health/readiness) &&',
+              `    printf '%s\\n' "$readiness" | check_json '{"status":"UP"}' &&`,
+              '    check_console; do',
+              `    if [ "$attempt" -ge 30 ]; then echo 'Готовность Eyes не подтверждена. Проверьте логи контейнеров.' >&2; exit 1; fi`,
+              '    attempt=$((attempt + 1))',
+              '    sleep 2',
+              '  done',
+              `  echo 'Вход в Eyes доступен'`,
+              ')',
+            ].join('\n'),
+          },
+          ...last(4),
+        ];
+      }
+
+      const siteYaml = buildEyesSiteYaml(s);
+      const isMirror = s.loadTool === 'mirror';
+      const steps = [
+        {
+          id: 'k1',
+          title: isMirror
+            ? '1. Получение дайджестов из зеркала и генерация images.values.yaml'
+            : '1. Проверка SHA256SUMS и загрузка образов в реестр',
+          note: isMirror
+            ? 'Образы уже отзеркалированы в реестр после проверки ИБ. Команда читает их фактические @sha256 и записывает images.values.yaml (распаковка .tar.gz не нужна).'
+            : 'Чарт тянет образы строго по @sha256 из images.values.yaml — используйте --preserve-digests.',
+          code: buildLoadImagesCmd(s),
+        },
+        {
+          id: 'k2',
+          title: '2. Создание Secret / ConfigMap в Kubernetes',
+          note: 'Чарт не создаёт Secret сам — используйте kubectl, Vault Agent или External Secrets.',
+          code: buildSecretsCmd(s),
+        },
+        {
+          id: 'k3',
+          title: '3. Конфигурация eyes-site.yaml',
+          note: 'Проверьте параметры через helm template перед установкой. Сохраните platform.nativeImage: true (distroless CA в /etc/eyes/ca).',
+          code: siteYaml,
+          download: { filename: 'eyes-site.yaml', content: siteYaml },
+        },
+      ];
+
+      if (mode === 'argocd') {
+        const argoYaml = buildArgoCdAppYaml(s);
+        steps.push({
+          id: 'k4a',
+          title: '4. Публикация чарта и Application для Argo CD',
+          note: 'Для Helm-репозитория в Argo CD включите OCI (enableOCI: true). Укажите адрес реестра без схемы. Замените пример адреса Git своим и сохраните в каталоге eyes оба файла из valueFiles. Оставьте images.values.yaml последним.',
+          code: `# Публикация чарта в OCI-реестре\nhelm push ./eyes-${VERSION}.tgz ${shQuote('oci://' + s.registry + '/charts')}\n\n# Манифест Application\n${argoYaml}`,
+          download: { filename: 'eyes-argocd.yaml', content: argoYaml },
+        });
+      } else {
+        steps.push({
+          id: 'k4',
+          title: '4. Проверка и установка чарта',
+          note: s.k8s ? `RBAC в eyes-rbac-for-sec.yaml включает get/list${s.watch ? '/watch' : ''} без доступа к Secret.` : 'Чтение локального K8s выключено — кластеры подключаются в UI; RBAC не создаётся.',
+          code: buildHelmInstallCmd(s),
+        });
+      }
+
+      steps.push({
+        id: 'k5',
+        title: '5. Проверка готовности и первый вход',
+        note: `${probeTools} После зелёных проверок откройте https://${s.host} → Подключения → Источники.`,
+        code: buildVerifyCmd(s),
+      });
+      return [...steps, ...last(6)];
+    }
+
+    const initialState = JSON.stringify(state());
+    const prereqChecks = () => Object.fromEntries(PREREQS.map(([id]) => [id, !!checked[id]]));
+
+    function save() {
+      // Custom settings are never persisted. Their checks do not apply to the defaults on reload.
+      const progress = JSON.stringify(state()) === initialState ? checked : prereqChecks();
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(progress)); } catch {}
+    }
+
+    function parametersChanged() {
+      checked = prereqChecks();
+      save();
+      render();
+    }
+
+    async function copyText(text, btn) {
+      btn.dataset.label ??= btn.textContent;
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { copied = document.execCommand('copy'); } catch {}
+        ta.remove();
+      }
+      btn.textContent = copied ? 'Скопировано' : 'Не удалось скопировать';
+      setTimeout(() => { btn.textContent = btn.dataset.label; }, 1800);
+    }
+
+    function downloadFile(name, content) {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click();
+      document.body.removeChild(a); URL.revokeObjectURL(url);
+    }
+
+    function renderPrereqs() {
+      const box = $('prereqChecks');
+      box.innerHTML = '';
+      let done = 0;
+      PREREQS.forEach(([id, label]) => {
+        if (checked[id]) done++;
+        const row = document.createElement('label');
+        row.className = `prereq-item ${checked[id] ? 'step-done' : ''}`;
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.className = 'check'; cb.checked = !!checked[id];
+        cb.addEventListener('change', () => { checked[id] = cb.checked; save(); render(); });
+        const span = document.createElement('span');
+        span.className = 'step-title'; span.style.fontWeight = '400'; span.style.fontSize = '13px';
+        span.textContent = label;
+        row.append(cb, span);
+        box.appendChild(row);
+      });
+      $('progressBadge').textContent = `Пререквизиты: ${done} / ${PREREQS.length}`;
+      $('progressBadge').style.color = done === PREREQS.length ? 'var(--success)' : 'var(--muted)';
+    }
+
+    function render() {
+      const s = state();
+      renderPlan(s);
+      $('bCa').classList.toggle('hidden', !s.ca);
+      $('bSegments').classList.toggle('hidden', !s.segments);
+      $('bK8s').classList.toggle('hidden', !s.k8s);
+      $('bOidc').classList.toggle('hidden', !s.oidc);
+      $('bDns').classList.toggle('hidden', !s.dns);
+      $('bCompMirror').classList.toggle('hidden', s.compSource !== 'mirror');
+
+      $('prereqLayout').classList.toggle('hidden', currentMode !== 'prereq');
+      $('markdownLayout').classList.toggle('hidden', currentMode !== 'markdown');
+      $('interactiveLayout').classList.toggle('hidden', currentMode === 'prereq' || currentMode === 'markdown');
+      $('k8sParams').classList.toggle('hidden', currentMode === 'compose');
+      $('composeParams').classList.toggle('hidden', currentMode !== 'compose');
+
+      $('networkWarning').classList.add('hidden');
+      if (currentMode === 'prereq') { renderPrereqs(); return; }
+      const compose = installMode === 'compose';
+      const oidc = !compose && s.oidc;
+      const networkHint = 'Укажите адрес сети и длину префикса в формате CIDR. Для отдельного адреса используйте /32 (IPv4) или /128 (IPv6).';
+      const validations = [
+        ['fCompRegistry', compose && s.compSource === 'mirror' && !validRegistry(s.compRegistry), 'Укажите зеркало реестра без схемы и учётных данных, например registry-mirror.example.test/eyes.'],
+        ['fCompBind', compose && !ipAddress(s.compBind), 'Укажите IPv4- или IPv6-адрес хоста Docker. Для локального доступа используйте 127.0.0.1.'],
+        ['fCompPort', compose && portNumber(s.compPort) === null, 'Укажите порт Docker Compose от 1 до 65535 цифрами.'],
+        ['fCompPgImage', compose && !validImageReference(s.compPgImage), 'Укажите имя образа PostgreSQL без схемы и учётных данных. Для авторизации используйте хранилище Docker.'],
+        ['fHost', !compose && !validConsoleHost(s.host), 'Укажите домен консоли без схемы, пути и учётных данных.'],
+        ['fResolver', !compose && s.dns && /[@/?#]/.test(s.resolver), 'Укажите DNS-имя или адрес резолвера без схемы и учётных данных.'],
+        ['fClusterDomain', !compose && s.dns && !/^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$/.test(s.clusterDomain), 'Укажите домен кластера без схемы и учётных данных.'],
+        ['fRegistry', !compose && !validRegistry(s.registry), 'Укажите реестр без схемы и учётных данных, например registry.example.test:5443/team/eyes. Для входа используйте Pull Secret.'],
+        ['fDbUrl', !compose && s.dbPort === null, 'Проверьте JDBC URL PostgreSQL. Укажите адрес без логина, пароля и пароля ключа TLS (sslpassword). Используйте один общий порт от 1 до 65535 для всех узлов. По умолчанию используется 5432.'],
+        ['fDbCidr', !compose && !s.dbCidrs.every(validCidr), 'Проверьте CIDR базы данных. ' + networkHint],
+        ['fOidcIssuer', oidc && issuerPort(s.oidcIssuer) === null, 'Укажите HTTPS-адрес Issuer без учётных данных, параметров запроса и фрагмента.'],
+        ['fOidcCidrs', oidc && !s.oidcCidrs.every(validCidr), 'Перечислите сети OIDC через запятую. ' + networkHint],
+      ];
+      for (const [id, invalid] of validations) $(id).setAttribute('aria-invalid', String(invalid));
+      const error = validations.find(([, invalid]) => invalid);
+      $('btnCopyMd').disabled = $('btnDownloadMd').disabled = !!error;
+      if (error) {
+        const notice = document.createElement('p');
+        notice.className = 'card';
+        notice.setAttribute('role', 'alert');
+        notice.textContent = error[2];
+        $('stepsContainer').replaceChildren(notice);
+        $('markdownCode').textContent = notice.textContent;
+        $('btnCopyMd').onclick = $('btnDownloadMd').onclick = null;
+        $('progressBadge').textContent = 'Проверьте параметры';
+        $('progressBadge').style.color = 'var(--muted)';
+        return;
+      }
+      const warning = compose ? '' : networkWarning(s);
+      $('networkWarning').textContent = warning;
+      $('networkWarning').classList.toggle('hidden', !warning);
+      if (currentMode === 'markdown') {
+        const md = buildMarkdownRunbook(s);
+        $('markdownCode').textContent = md;
+        $('btnCopyMd').onclick = () => copyText(md, $('btnCopyMd'));
+        $('btnDownloadMd').onclick = () => downloadFile('INSTALL-SITE.md', md);
+        $('progressBadge').textContent = {helm: 'Helm', argocd: 'Argo CD', compose: 'Docker Compose'}[installMode];
+        $('progressBadge').style.color = 'var(--muted)';
+        return;
+      }
+
+      const steps = getSteps(s);
+      const doneCount = steps.filter((st) => !!checked[st.id]).length;
+      $('progressBadge').textContent = `Выполнено: ${doneCount} / ${steps.length}`;
+      $('progressBadge').style.color = doneCount === steps.length ? 'var(--success)' : 'var(--muted)';
+
+      const container = $('stepsContainer');
+      container.innerHTML = '';
+      steps.forEach((step) => {
+        const done = !!checked[step.id];
+        const card = document.createElement('article');
+        card.className = `card ${done ? 'step-done' : ''}`;
+
+        const head = document.createElement('div');
+        head.className = 'step-head';
+
+        const left = document.createElement('label');
+        left.className = 'step-check';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.className = 'check'; cb.checked = done;
+        cb.addEventListener('change', () => { checked[step.id] = cb.checked; save(); render(); });
+        const title = document.createElement('span');
+        title.className = 'step-title'; title.textContent = step.title;
+        left.append(cb, title);
+
+        const actions = document.createElement('div');
+        actions.className = 'step-actions';
+        if (step.download) {
+          const dl = document.createElement('button');
+          dl.type = 'button'; dl.className = 'btn btn-primary';
+          dl.textContent = `Скачать ${step.download.filename}`;
+          dl.addEventListener('click', () => downloadFile(step.download.filename, step.download.content));
+          actions.appendChild(dl);
+        }
+        const cp = document.createElement('button');
+        cp.type = 'button'; cp.className = 'btn'; cp.textContent = 'Копировать';
+        cp.addEventListener('click', () => copyText(step.code, cp));
+        actions.appendChild(cp);
+
+        head.append(left, actions);
+
+        const note = document.createElement('p');
+        note.className = 'step-note'; note.textContent = step.note;
+
+        const box = document.createElement('div');
+        box.className = 'code-box';
+        const pre = document.createElement('pre');
+        pre.textContent = step.code;
+        box.appendChild(pre);
+
+        card.append(head, note, box);
+        container.appendChild(card);
+      });
+    }
+
+    function switchMode(mode) {
+      currentMode = mode;
+      if (['helm', 'argocd', 'compose'].includes(mode)) installMode = mode;
+      document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+      render();
+    }
+
+    document.querySelectorAll('[data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => switchMode(btn.dataset.mode));
+    });
+
+    document.querySelectorAll('[data-goto]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchMode(btn.dataset.goto);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    document.querySelectorAll('input, select').forEach((el) => {
+      // A second render on text-field blur removes the download button before its click.
+      el.addEventListener(el.matches('select, [type=checkbox]') ? 'change' : 'input', parametersChanged);
+    });
+
+    for (const [id, mode] of [['allVm','VM'],['allJenkins','JENKINS']]) {
+      $(id).addEventListener('click', () => {
+        $('scanRuntime').value = $('scanBuild').value = mode;
+        parametersChanged();
+      });
+    }
+
+    $('btnTheme').addEventListener('click', () => {
+      const root = document.documentElement;
+      const cur = root.getAttribute('data-theme');
+      const prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+      const next = cur ? (cur === 'dark' ? 'light' : 'dark') : (prefersLight ? 'dark' : 'light');
+      root.setAttribute('data-theme', next);
+    });
+
+    $('btnReset').addEventListener('click', () => {
+      document.querySelectorAll('input[id], select[id]').forEach(el => {
+        if (el.matches('select')) {
+          el.selectedIndex = Math.max(0, Array.from(el.options).findIndex(option => option.defaultSelected));
+        } else if (el.type === 'checkbox') el.checked = el.defaultChecked;
+        else el.value = el.defaultValue;
+      });
+      $('planDetails').open = false;
+      checked = {};
+      save();
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>

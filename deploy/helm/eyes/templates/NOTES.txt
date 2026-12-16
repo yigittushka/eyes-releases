@@ -1,0 +1,39 @@
+Eyes {{ .Chart.AppVersion }}: platform ({{ .Values.platform.replicas }}) and console ({{ .Values.console.replicas }}) in {{ .Release.Namespace }}.
+
+The chart creates no Secret. These must exist in {{ .Release.Namespace }}:
+  - {{ .Values.database.secret.name }} (database)
+{{- with .Values.license.secret.name }}
+  - {{ . }} (licence)
+{{- end }}
+{{- with .Values.admin.passwordSecret.name }}
+  - {{ . }} (administrator)
+{{- end }}
+{{- if .Values.auth.oidc.enabled }}
+  - {{ .Values.auth.oidc.clientSecret.name }} (OIDC client secret)
+{{- with .Values.auth.oidc.sessionEncryptionKeySecret.name }}
+  - {{ . }} (OIDC session encryption key)
+{{- end }}
+{{- with .Values.auth.oidc.caSecret.name }}
+  - {{ . }} (OIDC CA bundle)
+{{- end }}
+{{- end }}
+{{- with .Values.settings.passwordSecret.name }}
+  - {{ . }} (settings service)
+{{- end }}
+{{- with .Values.data.passwordSecret.name }}
+  - {{ . }} (database catalogs)
+{{- end }}
+{{- with .Values.manifests.publishTokenSecret.name }}
+  - {{ . }} (manifest publishing token)
+{{- end }}
+{{- if .Values.mcp.enabled }}
+{{- with .Values.mcp.tokensSecret.name }}
+  - {{ . }} (MCP tokens)
+{{- end }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+
+Network policies are on: the platform reaches DNS{{ if .Values.kubernetes.enabled }}, the Kubernetes API{{ end }} and the {{ len .Values.networkPolicy.platformEgress }} rule(s) of networkPolicy.platformEgress, nothing else.
+{{- end }}
+
+Before an upgrade, take a snapshot of the database: a rollback of the chart does not roll back its migrations.

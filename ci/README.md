@@ -1,0 +1,130 @@
+# Публикация манифеста на выкладке (Jenkins, Ansible, GitLab CI)
+
+Для уже запущенных версий без манифеста и новых образов сразу после публикации см. [Автосканирование через Jenkins или Linux / VM](../manifest-scanning.md). Для каждого сценария исполнитель выбирается отдельно.
+
+Читатель кода запускается **без внедрения плагинов, библиотек и агентов в репозитории сервисов** и **без блокирующих проверок на Merge/Pull Request**.
+
+Достаточно одного централизованного шага в общем шаблоне деплоя (Jenkins Shared Library, общая роль Ansible или шаблон GitLab CD): утилита читает собранный артефакт (`--jar` для JVM, `--project` для Python/Go/TypeScript, `--assembly` для .NET) без токена и сразу публикует `manifest.json` за целевым стендом. А в консоли Eyes на Карте (вкладка **«Влияние»** карточки сервиса) в любой момент доступно интерактивное моделирование правок полей, типов и ручек.
+
+## 0. Запуск через OCI-контейнер `eyes-scanner` (без установки бинарников на агент)
+
+Если образ `eyes-scanner:0.2.2` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
+
+```bash
+# Публикация манифеста сервиса за стендом (автодетект .jar / .dll / go.mod / pyproject.toml):
+docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mode=1777 \
+  -v "$PWD:/work:ro" \
+  -v /path/to/corp-ca:/etc/eyes/ca:ro \
+  -e EYES_TOKEN="$EYES_TOKEN" \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.2 \
+  publish --input /work/build/libs/app.jar \
+    --platform https://eyes.example.test/platform \
+    --environment test1
+
+# JVM — публикация в каталог сборок по digest образа (привязка к стендам произойдёт автоматически по imageID в Kubernetes):
+docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mode=1777 \
+  -v "$PWD:/work:ro" \
+  -v /path/to/corp-ca:/etc/eyes/ca:ro \
+  -e EYES_TOKEN="$EYES_TOKEN" \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.2 \
+  publish-build \
+    --jar /work/build/libs/app.jar \
+    --platform https://eyes.example.test/platform \
+    --image registry-mirror.example.test/team/app:1.2.0 \
+    --digest "$IMAGE_DIGEST"
+```
+
+*(Для `eyes-reader-job.py` внутри контейнера передайте `job scan` / `job check` / `job publish` с `-v "$PWD:/work"` — тогда `.eyes-reader/` сохранится в рабочем каталоге джобы.)*
+
+## 1. Jenkins (Shared Library / Pipeline выкладки)
+
+Один шаг в общей функции деплоя: `eyes-reader-job.py publish` сам подхватывает `GIT_COMMIT` и `BUILD_ID`, запускает `scan` без доступа к секрету и публикует манифест с `EYES_TOKEN`:
+
+```groovy
+withCredentials([string(credentialsId: 'eyes-publish-token', variable: 'EYES_TOKEN')]) {
+  withEnv([
+    'EYES_PUBLISH=true',
+    'EYES_READER_ARGV_JSON=["eyes-reader-jvm"]',
+    "EYES_SCAN_ARGS_JSON=[\"--jar\",\"${jarPath}\"]",
+    "EYES_PLATFORM_URL=${eyesUrl}",
+    "EYES_ENVIRONMENT=${stand}",
+    "EYES_IMAGE=${imageDigest}",
+    "EYES_SETTINGS_LABEL=${configLabel}"
+  ]) {
+    sh 'python3 ci/eyes-reader-job.py publish'
+  }
+}
+```
+
+## 2. Сборка отдельно (CI) + выкат через Ansible на стенд
+
+Если `.jar` собирается в CI (Gradle), а на стенды `test1..test10` раскатывает Ansible (у которого на руках уже только имя образа и ветка настроек, без `.jar`):
+
+1. **В общем шаблоне сборки (CI, сразу после `./gradlew bootJar`):** сканер лежит на образе CI-раннера и делает `manifest.json` (~30 КБ) без токенов Eyes:
+   ```bash
+   eyes-reader-jvm scan --jar build/libs/app.jar --commit "$GIT_COMMIT" --out manifest.json
+   ```
+   Файл `manifest.json` передаётся как обычный артефакт сборки в джобу выката.
+
+2. **В общей роли деплоя Ansible (один раз на все сервисы):** на Ansible-хосте сканер и Java не нужны — роль отправляет готовый `manifest.json` за целевым стендом и сразу удаляет временный файл:
+   ```yaml
+   - name: Publish Eyes manifest for stand
+     delegate_to: localhost
+     no_log: true
+     ansible.builtin.uri:
+       url: "{{ eyes_platform_url }}/api/platform/registry/manifests?dryRun=false&environment={{ stand }}&image={{ service_image | urlencode }}&settingsLabel={{ spring_cloud_config_label | urlencode }}"
+       method: POST
+       headers:
+         Authorization: "Bearer {{ eyes_publish_token }}"
+         Content-Type: "application/json"
+       src: "{{ manifest_artifact_path }}"
+       status_code: 200
+
+   - name: Remove temporary manifest file
+     delegate_to: localhost
+     ansible.builtin.file:
+       path: "{{ manifest_artifact_path }}"
+       state: absent
+   ```
+
+## 3. GitLab CI
+
+Можно выполнять всё одним шагом на `deploy` или сканировать артефакт сборки заранее. В примере задание сборки сохраняет `build/libs/app.jar` в артефактах стадии `build`, `eyes-scan` читает его на стадии `test`, а `eyes-publish` получает готовый манифест. Укажите `EYES_PUBLISH=true` для защищённой ветки и передайте защищённую скрытую переменную `EYES_TOKEN` в окружение `eyes-publication`.
+
+```yaml
+include:
+  - local: ci/eyes-reader.gitlab.yml
+
+variables:
+  EYES_READER_ARGV_JSON: '["eyes-reader-jvm"]'
+  EYES_SCAN_ARGS_JSON: '["--jar","build/libs/app.jar"]'
+  EYES_PLATFORM_URL: https://eyes.example
+  EYES_ENVIRONMENT: test1
+
+eyes-scan:
+  extends: .eyes-reader-scan
+
+eyes-publish:
+  extends: .eyes-reader-publish
+  needs:
+    - job: eyes-scan
+      artifacts: true
+```
+
+Команда `scan` связывает артефакты с запуском или коммитом сборки. Если CI не передаёт эти сведения автоматически, задайте одинаковые `EYES_RUN_ID` или `EYES_COMMIT` в обоих заданиях. Подготовленные артефакты можно публиковать на несколько стендов. При запуске одним шагом используйте рабочий каталог без артефактов `.eyes-reader` от предыдущей сборки.
+
+Для конвейеров, где нужна проверка совместимости, доступен шаблон `.eyes-reader-check`. Он выполняет `check` относительно целевого стенда и сохраняет `checked.json`. Публикация проверяет контрольную сумму, GitLab pipeline ID, коммит, адрес стенда и выбранную ветку настроек.
+
+`EYES_SETTINGS_LABEL` управляет выбором ветки для обоих этапов. Без переменной Eyes наследует ветку предыдущей публикации этого сервиса на стенде. Для первой публикации действует ветка по умолчанию из подключения Config Server. Значение `release/next` выбирает одноимённую ветку. Явно заданная пустая строка возвращает сервис на ветку подключения. В HTTP API `POST /api/platform/registry/manifests` этим вариантам соответствуют отсутствие параметра, `settingsLabel=release%2Fnext` и `settingsLabel=`.
+
+Старый `checked.json` подходит для публикации без `EYES_SETTINGS_LABEL`. Для выбора или сброса ветки нужно повторить `check` с тем же значением, которое получит `publish`. Артефакт этапа `scan` по-прежнему можно публиковать с выбранной при выпуске веткой.
+
+## Аргументы читателей по стекам
+
+* **JVM (Spring Boot / Quarkus / Micronaut):** `EYES_READER_ARGV_JSON: '["eyes-reader-jvm"]'`, `EYES_SCAN_ARGS_JSON: '["--jar","build/libs/app.jar"]'`.
+* **Python:** `EYES_READER_ARGV_JSON: '["python3","-m","eyes_reader_python"]'`, `EYES_SCAN_ARGS_JSON: '["--project","."]'`.
+* **Go:** `EYES_READER_ARGV_JSON: '["eyes-reader-go"]'`, `EYES_SCAN_ARGS_JSON: '["--project",".","--service","orders","--version","1.4.0"]'`.
+* **TypeScript / React:** `EYES_READER_ARGV_JSON: '["eyes-reader-typescript"]'`, `EYES_SCAN_ARGS_JSON: '["--project","tsconfig.json","--service","web-console","--version","1.4.0","--service-kind","frontend","--frontend-actions","eyes-actions.json"]'`. `--service-kind frontend` даёт карточку веб-приложения. `--frontend-actions` добавляет именованные действия с переходом к цепочке вызовов.
+* **.NET:** `EYES_READER_ARGV_JSON: '["eyes-reader-dotnet"]'`, `EYES_SCAN_ARGS_JSON: '["--assembly","publish/Orders.dll","--service","orders","--version","1.4.0"]'`.
+* **Сервис без читателя (`eyes.yaml`):** `EYES_READER_ARGV_JSON: '["eyes-reader-jvm"]'`, `EYES_SCAN_ARGS_JSON: '["--declared","eyes.yaml"]'`.
+

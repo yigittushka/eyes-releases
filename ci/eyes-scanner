@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Universal CLI entry point for Eyes static code readers (JVM, Go, .NET, Python, TypeScript).
+
+Detects the project ecosystem automatically (or honors --lang), translates --input to the
+underlying reader's native flag (--jar / --assembly / --project), auto-extracts the offline
+TypeScript bundle on first use into a user cache directory, and forwards all remaining
+arguments and exit codes verbatim.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+LANGUAGES = ("jvm", "go", "dotnet", "python", "typescript")
+JVM_ONLY_COMMANDS = {"publish-build", "prune-snapshots"}
+COMMANDS = {"scan", "check", "publish", "publish-build", "prune-snapshots"}
+
+USAGE = """eyes-scanner — единая точка входа для статических сканеров Eyes (JVM, Go, .NET, Python, TypeScript)
+
+Использование:
+  eyes-scanner scan --input PATH --service NAME --version V [--lang LANG] [--out FILE] [...]
+  eyes-scanner check --input PATH --service NAME --version V --platform URL [--environment ID] [...]
+  eyes-scanner publish --input PATH --service NAME --version V --platform URL [--environment ID] [...]
+  eyes-scanner publish --manifest FILE --platform URL [--environment ID] [...]
+  eyes-scanner publish-build --jar APP.jar --platform URL --image IMAGE [--digest sha256:…] [--artifact-url URL]
+  eyes-scanner prune-snapshots --platform URL
+  eyes-scanner --list-readers
+
+Параметры роутера:
+  --input PATH     Путь к .jar (JVM), .dll (.NET) или каталогу/манифесту проекта (Go/Python/TS).
+                   Можно также передавать родные флаги (--jar, --assembly, --project) напрямую.
+  --lang LANG      Явный выбор сканера: jvm | go | dotnet | python | typescript.
+  --digest HASH    Для publish-build передайте digest образа из реестра, если --image содержит только тег.
+  --list-readers   Показать доступные сканеры рядом с eyes-scanner и в PATH.
+
+Переменные окружения:
+  EYES_READERS_DIR   Каталог с бинарниками сканеров (по умолчанию — каталог рядом с eyes-scanner).
+  EYES_CACHE_DIR     Каталог кэша для распаковки офлайн-бандла TypeScript (по умолчанию ~/.cache/eyes-scanner).
+  EYES_PLATFORM_URL  Адрес платформы Eyes.
+  EYES_TOKEN         Bearer-токен публикации (передаётся напрямую в выбранный сканер).
+"""
+
+
+class RouterError(Exception):
+    pass
+
+
+def readers_dir() -> Path:
+    override = os.environ.get("EYES_READERS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return Path(__file__).resolve().parent
+
+
+def cache_dir() -> Path:
+    override = os.environ.get("EYES_CACHE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else (Path.home() / ".cache")
+    return base / "eyes-scanner"
+
+
+def _file_sha256_prefix(path: Path, length: int = 12) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:length]
+
+
+def _safe_extract_tar(archive: Path, dest: Path) -> None:
+    with tarfile.open(archive, "r:gz") as tar:
+        if sys.version_info >= (3, 12):
+            tar.extractall(dest, filter="data")
+            return
+        root = dest.resolve()
+        for member in tar.getmembers():
+            if member.issym() or member.islnk():
+                raise RouterError(f"Отклонён небезопасный symlink в архиве {archive.name}: {member.name}")
+            target = (root / member.name).resolve()
+            if root != target and root not in target.parents:
+                raise RouterError(f"Отклонён путь вне каталога в архиве {archive.name}: {member.name}")
+        tar.extractall(dest)
+
+
+def _ensure_typescript_extracted(bundle: Path) -> Path:
+    digest = _file_sha256_prefix(bundle)
+    target_root = cache_dir() / f"ts-{digest}"
+    launcher = target_root / "eyes-reader-typescript" / "eyes-reader-typescript"
+    if launcher.is_file() and os.access(launcher, os.X_OK):
+        return launcher
+    target_root.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=".ts-extract-", dir=target_root.parent))
+    try:
+        _safe_extract_tar(bundle, tmp_dir)
+        extracted_launcher = tmp_dir / "eyes-reader-typescript" / "eyes-reader-typescript"
+        if not extracted_launcher.is_file():
+            raise RouterError(f"В архиве {bundle.name} не найден eyes-reader-typescript/eyes-reader-typescript.")
+        os.chmod(extracted_launcher, 0o755)
+        try:
+            os.replace(tmp_dir, target_root)
+        except OSError:
+            if launcher.is_file():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                return launcher
+            raise
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    return launcher
+
+
+def resolve_reader_argv(lang: str, base_dir: Path, extract_ts: bool = True) -> list[str] | None:
+    if lang == "jvm":
+        local = base_dir / "eyes-reader-jvm"
+        if local.is_file() and os.access(local, os.X_OK):
+            return [str(local)]
+        found = shutil.which("eyes-reader-jvm")
+        return [found] if found else None
+
+    if lang == "go":
+        local = base_dir / "eyes-reader-go"
+        if local.is_file() and os.access(local, os.X_OK):
+            return [str(local)]
+        found = shutil.which("eyes-reader-go")
+        return [found] if found else None
+
+    if lang == "dotnet":
+        local = base_dir / "eyes-reader-dotnet"
+        if local.is_file() and os.access(local, os.X_OK):
+            return [str(local)]
+        found = shutil.which("eyes-reader-dotnet")
+        return [found] if found else None
+
+    if lang == "python":
+        pyz = base_dir / "eyes-reader-python.pyz"
+        if pyz.is_file():
+            return [sys.executable, str(pyz)]
+        local = base_dir / "eyes-reader-python"
+        if local.is_file() and os.access(local, os.X_OK):
+            return [str(local)]
+        found = shutil.which("eyes-reader-python")
+        return [found] if found else None
+
+    if lang == "typescript":
+        unpacked = base_dir / "eyes-reader-typescript" / "eyes-reader-typescript"
+        if unpacked.is_file() and os.access(unpacked, os.X_OK):
+            return [str(unpacked)]
+        bundle = base_dir / "eyes-reader-typescript.tar.gz"
+        if bundle.is_file():
+            if not extract_ts:
+                return [str(bundle)]
+            return [str(_ensure_typescript_extracted(bundle))]
+        found = shutil.which("eyes-reader-typescript")
+        return [found] if found else None
+
+    raise RouterError(f"Неизвестный язык: {lang!r}. Допустимые значения: {', '.join(LANGUAGES)}.")
+
+
+def detect_language_from_path(raw_path: str) -> str:
+    p = Path(raw_path)
+    name = p.name.lower()
+
+    if name.endswith((".jar", ".war")):
+        return "jvm"
+    if name.endswith((".dll", ".exe")):
+        return "dotnet"
+    if name == "go.mod":
+        return "go"
+    if name in ("tsconfig.json", "package.json") or name.endswith((".ts", ".tsx", ".mts", ".cts")):
+        return "typescript"
+    if name in ("pyproject.toml", "setup.py", "requirements.txt") or name.endswith(".py"):
+        return "python"
+
+    if not p.exists():
+        raise RouterError(f"Путь {raw_path!r} не найден. Укажите существующий файл/каталог или задайте --lang явно.")
+
+    if p.is_file():
+        raise RouterError(
+            f"Не удалось определить язык по файлу {raw_path!r}. "
+            f"Задайте --lang ({', '.join(LANGUAGES)}) явно."
+        )
+
+    matches: list[str] = []
+    if (p / "go.mod").is_file():
+        matches.append("go")
+    if (p / "tsconfig.json").is_file() or (p / "package.json").is_file():
+        matches.append("typescript")
+    if any((p / marker).is_file() for marker in ("pyproject.toml", "setup.py", "requirements.txt")):
+        matches.append("python")
+
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise RouterError(
+            f"В каталоге {raw_path!r} обнаружено несколько стеков ({', '.join(matches)}). "
+            "Укажите нужный явно через --lang."
+        )
+
+    # Helpful guidance when a user points at source folders of bytecode-scanned ecosystems.
+    if any(p.glob("*.csproj")) or any(p.glob("*.sln")):
+        raise RouterError(
+            f"В {raw_path!r} найден .NET-проект: eyes-reader-dotnet анализирует скомпилированную сборку (.dll). "
+            "Передайте путь к DLL через --input bin/Release/.../App.dll (или --assembly)."
+        )
+    if any((p / marker).is_file() for marker in ("pom.xml", "build.gradle", "build.gradle.kts")):
+        raise RouterError(
+            f"В {raw_path!r} найден JVM-проект: eyes-reader-jvm анализирует собранный JAR. "
+            "Передайте путь к JAR через --input build/libs/app.jar (или --jar)."
+        )
+
+    # Secondary fallback for flat Python folders without pyproject.toml.
+    if any(p.glob("*.py")):
+        return "python"
+
+    raise RouterError(
+        f"Не удалось определить стек в {raw_path!r}. Задайте --lang ({', '.join(LANGUAGES)}) явно."
+    )
+
+
+def _flag_value(args: list[str], flag: str) -> str | None:
+    for i, token in enumerate(args):
+        if token == flag:
+            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                raise RouterError(f"Параметр {flag} требует значения.")
+            return args[i + 1]
+        if token.startswith(flag + "="):
+            val = token.split("=", 1)[1]
+            if not val:
+                raise RouterError(f"Параметр {flag} требует непустого значения.")
+            return val
+    return None
+
+
+def _strip_router_flags(args: list[str]) -> tuple[str | None, str | None, list[str]]:
+    lang: str | None = None
+    input_path: str | None = None
+    forwarded: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--lang":
+            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                raise RouterError("Параметр --lang требует значения.")
+            if lang is not None:
+                raise RouterError("Параметр --lang можно указать только один раз.")
+            lang = args[i + 1].strip().lower()
+            i += 2
+            continue
+        if tok.startswith("--lang="):
+            if lang is not None:
+                raise RouterError("Параметр --lang можно указать только один раз.")
+            lang = tok.split("=", 1)[1].strip().lower()
+            i += 1
+            continue
+        if tok == "--input":
+            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                raise RouterError("Параметр --input требует значения.")
+            if input_path is not None:
+                raise RouterError("Параметр --input можно указать только один раз.")
+            input_path = args[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--input="):
+            if input_path is not None:
+                raise RouterError("Параметр --input можно указать только один раз.")
+            input_path = tok.split("=", 1)[1]
+            if not input_path:
+                raise RouterError("Параметр --input требует непустого значения.")
+            i += 1
+            continue
+        forwarded.append(tok)
+        i += 1
+    if lang is not None and lang not in LANGUAGES:
+        raise RouterError(f"Неизвестный язык {lang!r}. Допустимые значения: {', '.join(LANGUAGES)}.")
+    return lang, input_path, forwarded
+
+
+def build_command(raw_args: list[str], base_dir: Path) -> tuple[str, list[str]]:
+    if not raw_args:
+        raise RouterError("Укажите команду (scan, check, publish, publish-build, prune-snapshots) или --help.")
+    lang, input_path, rest = _strip_router_flags(raw_args)
+    if not rest:
+        raise RouterError("Укажите команду (scan, check, publish, publish-build, prune-snapshots).")
+
+    command = rest[0]
+    if command not in COMMANDS:
+        raise RouterError(f"Неизвестная команда {command!r}. Допустимые: {', '.join(sorted(COMMANDS))}.")
+    sub_args = rest[1:]
+
+    if input_path is not None:
+        for native_flag in ("--jar", "--assembly", "--project"):
+            if _flag_value(sub_args, native_flag) is not None:
+                raise RouterError(f"Не смешивайте --input и {native_flag}.")
+
+    if lang is None:
+        if command in JVM_ONLY_COMMANDS:
+            lang = "jvm"
+        elif _flag_value(sub_args, "--jar") is not None:
+            lang = "jvm"
+        elif _flag_value(sub_args, "--assembly") is not None:
+            lang = "dotnet"
+        elif _flag_value(sub_args, "--manifest") is not None:
+            for candidate in LANGUAGES:
+                if resolve_reader_argv(candidate, base_dir, extract_ts=False) is not None:
+                    lang = candidate
+                    break
+            if lang is None:
+                raise RouterError("Рядом с eyes-scanner и в PATH не найден ни один сканер для публикации манифеста.")
+        else:
+            target = input_path or _flag_value(sub_args, "--project") or "."
+            lang = detect_language_from_path(target)
+    elif command in JVM_ONLY_COMMANDS and lang != "jvm":
+        raise RouterError(f"Команда {command} поддерживается только сканером jvm (eyes-reader-jvm).")
+
+    reader_argv = resolve_reader_argv(lang, base_dir, extract_ts=True)
+    if reader_argv is None:
+        raise RouterError(
+            f"Сканер для {lang} не найден в {base_dir} и в PATH. "
+            "Проверьте EYES_READERS_DIR или наличие файла в каталоге readers/."
+        )
+
+    final_sub = list(sub_args)
+    if input_path is not None:
+        if lang == "jvm":
+            final_sub = ["--jar", input_path, *final_sub]
+        elif lang == "dotnet":
+            final_sub = ["--assembly", input_path, *final_sub]
+        else:
+            final_sub = ["--project", input_path, *final_sub]
+
+    return lang, [*reader_argv, command, *final_sub]
+
+
+def list_readers(base_dir: Path) -> str:
+    lines = [f"Каталог сканеров: {base_dir}"]
+    for lang in LANGUAGES:
+        resolved = resolve_reader_argv(lang, base_dir, extract_ts=False)
+        status = " ".join(resolved) if resolved else "не найден"
+        lines.append(f"  {lang:<11} {status}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    base_dir = readers_dir()
+    if not args or args in (["--help"], ["-h"]):
+        sys.stdout.write(USAGE)
+        return 0
+    if args == ["--list-readers"]:
+        sys.stdout.write(list_readers(base_dir))
+        return 0
+    try:
+        _, cmd = build_command(args, base_dir)
+    except RouterError as err:
+        sys.stderr.write(f"eyes-scanner: {err}\n")
+        return 2
+    completed = subprocess.run(cmd, check=False)
+    return completed.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

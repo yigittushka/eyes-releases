@@ -1,0 +1,81 @@
+{{- /*
+The platform goes out only where it reads from, and is reached only by the console and the peers named in values.
+The console is reached from outside and goes only to the platform.
+*/ -}}
+{{- $v := .Values -}}
+{{- $fullname := include "eyes.fullname" . -}}
+{{- if $v.networkPolicy.enabled }}
+{{- $dns := dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $v.networkPolicy.dns.namespace)) "podSelector" (dict "matchLabels" $v.networkPolicy.dns.podLabels))) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP")) -}}
+{{- $platformEgress := list $dns -}}
+{{- if $v.kubernetes.enabled -}}
+{{- $ports := list -}}
+{{- range $v.networkPolicy.kubernetesApi.ports -}}{{- $ports = append $ports (dict "port" (int64 .) "protocol" "TCP") -}}{{- end -}}
+{{- $api := dict "ports" $ports -}}
+{{- with $v.networkPolicy.kubernetesApi.cidrs -}}
+{{- $blocks := list -}}
+{{- range . -}}{{- $blocks = append $blocks (dict "ipBlock" (dict "cidr" .)) -}}{{- end -}}
+{{- $_ := set $api "to" $blocks -}}
+{{- end -}}
+{{- $platformEgress = append $platformEgress $api -}}
+{{- end -}}
+{{- $platformEgress = concat $platformEgress $v.networkPolicy.platformEgress }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-platform
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "eyes.selector" (dict "root" . "component" "platform") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "eyes.selector" (dict "root" . "component" "console") | nindent 14 }}
+        {{- with $v.networkPolicy.platformFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    {{- toYaml $platformEgress | nindent 4 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-console
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "eyes.selector" (dict "root" . "component" "console") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+      {{- with $v.networkPolicy.consoleFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  egress:
+    {{- toYaml (list $dns) | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "eyes.selector" (dict "root" . "component" "platform") | nindent 14 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+{{- end }}

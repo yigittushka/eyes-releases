@@ -1,0 +1,70 @@
+# Минимальный UI-first старт Eyes в Kubernetes.
+# Поднимает платформу и консоль с внешней PostgreSQL и локальным администратором.
+# Лицензия, кластеры Kubernetes, Config Server, СУБД, Kafka и токены CI/CD добавляются через веб-консоль.
+#
+# Перед установкой создайте два Secret в namespace eyes:
+#   kubectl -n eyes create secret generic eyes-database --from-literal=username=eyes --from-literal=password='<пароль-бд>'
+#   kubectl -n eyes create secret generic eyes-admin --from-literal=password='<пароль-админа>'
+#
+# Установка (images.values.yaml передаётся последним, чтобы зафиксированные дайджесты всегда имели приоритет):
+#   helm upgrade --install eyes ./eyes-0.2.2.tgz --namespace eyes --create-namespace \
+#     -f eyes-site.yaml -f images.values.yaml --wait
+
+image:
+  registry: registry.example.test/eyes
+  pullSecrets:
+    - eyes-registry
+
+platform:
+  nativeImage: true
+  replicas: 2
+  image:
+    repository: eyes-platform
+
+console:
+  replicas: 2
+  image:
+    repository: eyes-console
+
+database:
+  url: jdbc:postgresql://pg.example.test:5432/eyes?sslmode=verify-full
+  secret:
+    name: eyes-database
+    usernameKey: username
+    passwordKey: password
+
+admin:
+  username: admin
+  passwordSecret:
+    name: eyes-admin
+    key: password
+
+auth:
+  requireAuthentication: true
+  localAdminEnabled: true
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - eyes.example.test
+  tls:
+    - secretName: eyes-tls
+      hosts:
+        - eyes.example.test
+
+networkPolicy:
+  enabled: true
+  platformEgress:
+    # Выход до персональной PostgreSQL платформы.
+    # При добавлении источников в UI (K8s, Config Server, БД, Kafka, Keycloak) добавьте здесь их адреса/порты.
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.20/32
+      ports:
+        - port: 5432
+          protocol: TCP
+  consoleFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx

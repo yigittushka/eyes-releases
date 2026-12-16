@@ -1,0 +1,19 @@
+# Never commit license keys, secrets, certificates, or site-specific env files
+license.key
+*.key
+*.pem
+*.crt
+*.p12
+*.jks
+.env
+.env.*
+eyes-site.yaml
+eyes-site-*.yaml
+eyes-argocd.yaml
+eyes-rbac-for-sec.yaml
+eyes-scan-plan.json
+.eyes-reader/
+*.oci.tar
+*.tar.gz
+*.tgz
+.DS_Store

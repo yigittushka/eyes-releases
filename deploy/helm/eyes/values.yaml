@@ -1,0 +1,388 @@
+# Eyes: the platform and its console. values.schema.json checks every key before anything is installed: a misspelt
+# key is refused, not ignored.
+#
+# Secrets are never given here. Where the platform needs one, the values name an existing Secret and the key in it;
+# the Secret is laid by the installation's own means (Vault Agent, External Secrets, by hand). The chart creates none.
+
+# Images come by digest from one registry: a closed segment keeps them in its own.
+image:
+  # The prefix every image is pulled from, e.g. registry.example.test/eyes. Empty: the repository is used as it is.
+  registry: ""
+  pullPolicy: IfNotPresent
+  # Names of existing docker-registry Secrets that open the registry.
+  pullSecrets: []
+
+# The cluster's DNS suffix: the console reaches the platform by its full name.
+clusterDomain: cluster.local
+
+platform:
+  image:
+    repository: eyes-platform
+    # The release writes the digest of the built image here.
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  # The state is in the database, so replicas share nothing but it; migrations hold Flyway's lock.
+  replicas: 2
+  # The user and group the platform runs as: never root, and a number Kubernetes can check. The image's own user.
+  runAsUser: 10001
+  runAsGroup: 10001
+  # True for the closed GraalVM Native Image in distroless (no sh/keytool; mounts /etc/eyes/ca directly).
+  nativeImage: false
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  podLabels: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # Replicas are spread over nodes; DoNotSchedule makes it a rule instead of a wish.
+  spreadOverNodes: ScheduleAnyway
+  # More variables for the platform. A variable that holds a secret takes valueFrom.secretKeyRef, never value.
+  extraEnv: []
+
+console:
+  image:
+    repository: eyes-console
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  replicas: 2
+  # The image's own nginx user.
+  runAsUser: 101
+  runAsGroup: 101
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  podLabels: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  spreadOverNodes: ScheduleAnyway
+  # The DNS server Nginx asks for the platform's address: the cluster's DNS service.
+  resolver: kube-dns.kube-system.svc.cluster.local
+
+# The platform's own PostgreSQL, outside the chart. Flyway migrates it when the platform starts.
+# A chart rollback does not roll the database back: take a snapshot of it before an upgrade.
+database:
+  # Without credentials: they come from the Secret below.
+  url: jdbc:postgresql://eyes-postgresql:5432/eyes
+  username: eyes
+  maxPoolSize: 10
+  secret:
+    name: eyes-database
+    passwordKey: password
+    # Set to take the user name from the same Secret instead of username.
+    usernameKey: ""
+
+# The stand used for spans and manifests that name none.
+environment: default
+# Stands offered in the console's header: id and, optionally, the name shown.
+stands: []
+
+# The licence: a key signed by the vendor, as a file from an existing Secret, or pasted in the console UI.
+# The platform reads it again every minute, so a renewed key needs no restart. Without a key: the limits of an
+# installation without one. What the key allows is the key's own condition, not a value here.
+license:
+  secret:
+    name: ""
+    key: ""
+  windowDays: 90
+
+# Optional AES-256 key (existing Secret) for encrypting connector credentials entered through the console UI.
+# If omitted, Eyes generates and stores a 256-bit key in PostgreSQL (platform_secret_key) on first use.
+connections:
+  encryptionKeySecret:
+    name: ""
+    key: ""
+
+# The local administrator account. With single sign-on, it is used only when auth.localAdminEnabled is true.
+admin:
+  username: ""
+  passwordSecret:
+    name: ""
+    key: ""
+
+auth:
+  # Automatic with null: require sign-in for reading with OIDC, enable local admin without OIDC.
+  requireAuthentication: null
+  localAdminEnabled: null
+  # An unmapped account receives this role. Empty: deny sign-in to unmapped accounts.
+  defaultRole: ""
+  # Membership roles in teams.yaml that can edit their own team's service cards.
+  teamEditRoles: ["*"]
+  # Optional allowlist of usernames/emails permitted to open the Analysis (/analysis) section, or public flag.
+  analysisAllowedUsers: []
+  analysisPublic: false
+  oidc:
+    enabled: false
+    issuerUrl: ""
+    clientId: ""
+    # Required for the confidential Keycloak client when OIDC is enabled. Use an existing Secret.
+    clientSecret:
+      name: ""
+      key: ""
+    roleRecheckSeconds: 60
+    # Optional base64 encryption key for session credentials. Otherwise derive the key from the client secret.
+    sessionEncryptionKeySecret:
+      name: ""
+      key: ""
+    # Public HTTPS origin of the console, without a path. Its API proxy is under /platform.
+    publicUrl: ""
+    # Optional PEM CA bundle in an existing Secret, for requests to the identity provider.
+    caSecret:
+      name: ""
+      key: ""
+    rolesClaims: ["resource_access.{client-id}.roles", realm_access.roles, groups]
+    roleMapping: {}
+    scopes: [openid, profile, email]
+    usernameClaim: preferred_username
+    trustUnverifiedEmail: false
+    logout: true
+
+# The settings service (Spring Cloud Config Server), read-only. Empty url: settings are not consulted.
+settings:
+  url: ""
+  username: ""
+  passwordSecret:
+    name: ""
+    key: ""
+  # Optional PEM CA bundle in an existing Secret, for requests to the settings service.
+  caSecret:
+    name: ""
+    key: ""
+  label: ""
+  # environment: profile, where the names differ.
+  profiles: {}
+  teamsApplication: eyes
+  teamsFile: teams.yaml
+
+# Each entry projects one key of an existing ConfigMap in the release namespace.
+configEvidence:
+  files: []
+
+# Read observations from one trace provider. Jaeger retains the legacy configuration.
+traces:
+  enabled: false
+  provider: jaeger
+  jaegerUrl: ""
+  tempo:
+    url: ""
+    tenant: ""
+  elasticApm:
+    url: ""
+    # Exact ECS stream or a Collector stream such as traces-generic.otel-default.
+    stream: ""
+    # Optional. Log messages are read on demand by trace id, within the selected stand.
+    logStream: ""
+    # Additional stand ids on this store. Each query is restricted to one environment.
+    stands: []
+    # Optional exact-match field for the request correlation ID, e.g. labels.correlation_id.
+    correlationField: ""
+  ignoredRoutes:
+    - /actuator
+    - /api/platform
+    - /v3/api-docs
+    - /swagger-ui
+    - /swagger-resources
+    - /openapi.json
+    - /openapi.yaml
+  keptAttributes: []
+  # Optional allowlist of searchable span attributes for QA/operators: [{key: order_id, field: labels.order_id, label: "ID заказа"}]
+  searchAttributes: []
+
+# Optional HTTP traffic from Istio metrics in a Prometheus-compatible query API.
+traffic:
+  httpP95WarningMs: 1000
+  istio:
+    enabled: false
+    url: ""
+    # stands: {test: {namespaces: [shop-test], cluster: primary}}
+    stands: {}
+
+# What really runs on a stand, read from the Kubernetes API of the cluster the platform runs in.
+kubernetes:
+  enabled: false
+  # stand: namespaces it lives in. Each namespace gets a Role that lets the platform get and list what it reads there.
+  stands: {}
+  # Namespaces read beside those of the stands.
+  extraNamespaces: []
+  # Remote API endpoints use mounted credentials for each cluster.
+  clusters: []
+  # Optional resourceNames allowlist for ConfigMaps read by explicit reference, keyed by local namespace.
+  configMapNames: {}
+  watchList: false
+  # Optional read-only event streams. ConfigMaps are limited to configMapNames.
+  changeWatch: false
+  changeWatchLimit: 128
+  changeDebounceMillis: 2000
+  gatewayApi: false
+  openShiftRoutes: false
+  istioServiceEntries: false
+  argoCdApplications: false
+  kedaScaledObjects: false
+  strimziKafka: false
+  # Opt-in: grants narrow 'patch' on Strimzi kafkaconnectors for operator-triggered restart annotations.
+  strimziRestart: false
+  # The namespace of a stand that is not listed, with {environment}. Empty: such a stand is not read from the cluster
+  # (a namespace found by the template has no Role from this chart).
+  namespaceTemplate: ""
+  settingsLabelVariable: SPRING_CLOUD_CONFIG_LABEL
+  accessLabelPrefix: networking.kubernetes.io/
+  networkNodeLabel: topology.kubernetes.io/network
+  # Calico's own policies and network sets in the stands' namespaces are read too.
+  calico: false
+
+rbac:
+  # A Role and RoleBinding in every namespace read: get and list only, never secrets.
+  create: true
+  # Objects of the whole cluster (Calico's global policies, network sets, IP pools) need a ClusterRole.
+  clusterRole: false
+  # Cluster-scoped get for explicitly named local namespaces, with no list permission.
+  namespaceLabels: false
+
+# Network segments, told by the address a service is published at: SEGMENT: host pattern, "*" for any part of a name.
+network:
+  zones: {}
+  defaultSegment: ""
+
+# Read-only metadata sources. Use catalogs for independent servers and accounts.
+data:
+  catalogs: []
+  postgresRoutineBodies: false
+  redisCatalogs: []
+  documentCatalogs: []
+  # Legacy PostgreSQL source: stand: JDBC URL.
+  sources: {}
+  username: ""
+  passwordSecret:
+    name: ""
+    key: ""
+  databases: []
+
+# Read-only broker metadata sources, grouped by stand and reference id.
+brokers:
+  kafka: []
+  schemaRegistries: []
+  kafkaConnect: []
+  rabbitmq: []
+  ibmmq: []
+
+# Operational actions from the Replication view (opt-in; dry-run previews stay available when disabled).
+replication:
+  operations:
+    enabled: false
+    allowSlotDrop: false
+    protectedEnvironments: [prod, production]
+    postgresOperatorUsername: ""
+    postgresOperatorPasswordSecret:
+      name: ""
+      key: ""
+
+integrations:
+  # application: property, for bridges between Kafka clusters named nowhere else.
+  bridges: {}
+  systemsFile: systems.yaml
+  apiDescriptions: []
+
+model:
+  file: model.yaml
+
+# Allowed Git hosts for repository and source-line links in the console (gitlab, github or bitbucket).
+gitHosts:
+  github.com: github
+  gitlab.com: gitlab
+
+history:
+  documentsDays: 90
+  changesDays: 400
+
+watch:
+  enabled: true
+  intervalMillis: 5000
+  initialDelayMillis: 10000
+
+# Where a running service answers that it is alive, with {service} and {environment}.
+status:
+  probeUrl: ""
+
+# Where a running service publishes the description of its API, with {service} and {environment}.
+openapi:
+  url: ""
+
+manifests:
+  maxBytes: 4194304
+  maxEntries: 5000
+  cacheEntries: 2000
+  # The build token. Required to publish with OIDC or when sign-in is required for reading.
+  publishTokenSecret:
+    name: ""
+    key: ""
+
+# Access for AI assistants over MCP, read-only. The "client=token" pairs are a key of an existing Secret.
+mcp:
+  enabled: false
+  tokensSecret:
+    name: ""
+    key: ""
+  # Optional and requires OIDC. Empty: only the machine tokens above are accepted.
+  oidcAudience: ""
+  allowedOrigins: []
+  requestsPerMinute: 300
+
+teams:
+  roles:
+    - lead
+    - analyst
+    - developer
+    - tester
+    - "*"
+
+# The organisation's root certificates, without which the platform reaches neither the settings service nor the API of
+# another cluster over TLS. PEM text here, or an existing ConfigMap whose every key is PEM. Certificates are public.
+trust:
+  certificates: ""
+  configMap: ""
+
+serviceAccount:
+  annotations: {}
+
+# The console from outside. The platform is reached through the console under /platform.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  # secretName names an existing TLS Secret.
+  tls: []
+
+networkPolicy:
+  enabled: true
+  # The cluster's DNS: every pod asks it.
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+  # Where the Kubernetes API answers (the addresses of the control plane, not the kubernetes Service). Empty cidrs:
+  # these ports anywhere.
+  kubernetesApi:
+    cidrs: []
+    ports:
+      - 443
+      - 6443
+  # Where else the platform may go: NetworkPolicy egress rules, one per source it reads - the database, the settings
+  # service, brokers, traces, the services it asks for health and API. Narrow "to" down to their addresses.
+  platformEgress:
+    - ports:
+        - port: 5432
+          protocol: TCP
+  # Who may reach the console: NetworkPolicy peers, such as the ingress controller's namespace. Empty: anyone.
+  consoleFrom: []
+  # Who else may reach the platform beside the console, such as the monitoring that scrapes /actuator/prometheus.
+  platformFrom: []

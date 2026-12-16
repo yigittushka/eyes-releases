@@ -1,0 +1,302 @@
+{{- /*
+What the platform may read of the cluster: get and list, on what KubernetesReader asks for, in each namespace it reads.
+No secrets or writes. WatchList can request a scoped watch for regular workload and routing types. This is the file of roles a pilot gives the security service.
+*/ -}}
+{{- $v := .Values -}}
+{{- $fullname := include "eyes.fullname" . -}}
+{{- if and $v.kubernetes.enabled $v.rbac.create }}
+{{- $namespaces := include "eyes.readNamespaces" . | fromJsonArray }}
+{{- range $namespace := $namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-platform-read
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "eyes.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: platform
+rules:
+  # How the stand is reached.
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+      - list
+  # What runs: image, ready replicas, settings branch, the network the pods are placed in.
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+      - statefulsets
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - apps
+    resources:
+      - daemonsets
+      - replicasets
+    verbs:
+      - list
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+      - cronjobs
+    verbs:
+      - list
+  - apiGroups:
+      - autoscaling
+    resources:
+      - horizontalpodautoscalers
+    verbs:
+      - list
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+  - apiGroups:
+      - discovery.k8s.io
+    resources:
+      - endpointslices
+    verbs:
+      - list
+  {{- if $v.kubernetes.changeWatch }}
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+      - services
+    verbs:
+      - watch
+  - apiGroups:
+      - discovery.k8s.io
+    resources:
+      - endpointslices
+    verbs:
+      - watch
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+      - statefulsets
+      - daemonsets
+    verbs:
+      - watch
+  {{- end }}
+  {{- if $v.kubernetes.watchList }}
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - watch
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+      - statefulsets
+      - daemonsets
+    verbs:
+      - watch
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - ingresses
+    verbs:
+      - watch
+  {{- end }}
+  {{- with index $v.kubernetes.configMapNames $namespace }}
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    resourceNames:
+      {{- toYaml . | nindent 6 }}
+    verbs:
+      - get
+      {{- if $v.kubernetes.changeWatch }}
+      - list
+      - watch
+      {{- end }}
+  {{- end }}
+  {{- if $v.kubernetes.gatewayApi }}
+  - apiGroups:
+      - gateway.networking.k8s.io
+    resources:
+      - gateways
+      - httproutes
+      - referencegrants
+    verbs:
+      - list
+  {{- end }}
+  {{- if $v.kubernetes.openShiftRoutes }}
+  - apiGroups:
+      - route.openshift.io
+    resources:
+      - routes
+    verbs:
+      - list
+  {{- end }}
+  {{- if $v.kubernetes.istioServiceEntries }}
+  - apiGroups:
+      - networking.istio.io
+    resources:
+      - serviceentries
+    verbs:
+      - list
+  {{- end }}
+  {{- if $v.kubernetes.argoCdApplications }}
+  - apiGroups:
+      - argoproj.io
+    resources:
+      - applications
+    verbs:
+      - list
+  {{- end }}
+  {{- if $v.kubernetes.kedaScaledObjects }}
+  - apiGroups:
+      - keda.sh
+    resources:
+      - scaledobjects
+    verbs:
+      - list
+  {{- end }}
+  {{- if $v.kubernetes.strimziKafka }}
+  - apiGroups:
+      - kafka.strimzi.io
+    resources:
+      - kafkas
+      - kafkatopics
+      - kafkaconnects
+      - kafkaconnectors
+    verbs:
+      - list
+  {{- if $v.kubernetes.strimziRestart }}
+  - apiGroups:
+      - kafka.strimzi.io
+    resources:
+      - kafkaconnectors
+    verbs:
+      - patch
+  {{- end }}
+  {{- end }}
+  # Balancers and addresses, and the ways out opened for pods.
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - ingresses
+      - networkpolicies
+    verbs:
+      - get
+      - list
+  {{- if $v.kubernetes.calico }}
+  - apiGroups:
+      - crd.projectcalico.org
+      - projectcalico.org
+    resources:
+      - networkpolicies
+      - networksets
+    verbs:
+      - get
+      - list
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-platform-read
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "eyes.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-platform-read
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-platform
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- if and $v.rbac.namespaceLabels $namespaces }}
+{{- $namespaceName := printf "%s-%s" (printf "%s-%s" .Release.Namespace $fullname | trunc 46 | trimSuffix "-") "namespace-labels" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $namespaceName }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - namespaces
+    resourceNames:
+      {{- toYaml $namespaces | nindent 6 }}
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $namespaceName }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $namespaceName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-platform
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if $v.rbac.clusterRole }}
+{{- $clusterName := printf "%s-%s-platform-read" .Release.Namespace $fullname | trunc 63 | trimSuffix "-" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+rules:
+  # Calico's objects of the whole cluster: global policies, global network sets, address pools.
+  - apiGroups:
+      - crd.projectcalico.org
+      - projectcalico.org
+    resources:
+      - globalnetworkpolicies
+      - globalnetworksets
+      - ippools
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-platform
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

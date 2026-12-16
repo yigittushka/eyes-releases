@@ -1,0 +1,560 @@
+{{- $v := .Values -}}
+{{- $p := $v.platform -}}
+{{- $fullname := include "eyes.fullname" . -}}
+{{- $trust := include "eyes.trust" . -}}
+{{- /* The platform's settings as variables; application.yml names each. A secret is only ever a reference. */ -}}
+{{- $env := list -}}
+{{- $sourceVolumes := list -}}
+{{- $sourceMounts := list -}}
+{{- $env = append $env (dict "name" "PLATFORM_DB_URL" "value" $v.database.url) -}}
+{{- if $v.database.secret.usernameKey -}}
+{{- $env = append $env (dict "name" "PLATFORM_DB_USER" "valueFrom" (dict "secretKeyRef" (dict "name" $v.database.secret.name "key" $v.database.secret.usernameKey))) -}}
+{{- else -}}
+{{- $env = append $env (dict "name" "PLATFORM_DB_USER" "value" $v.database.username) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "PLATFORM_DB_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" $v.database.secret.name "key" $v.database.secret.passwordKey))) -}}
+{{- if $v.database.maxPoolSize -}}{{- $env = append $env (dict "name" "PLATFORM_DB_MAX_POOL_SIZE" "value" (printf "%d" (int64 $v.database.maxPoolSize))) -}}{{- end -}}
+{{- $env = append $env (dict "name" "PLATFORM_ENVIRONMENT" "value" $v.environment) -}}
+{{- if $v.stands -}}
+{{- $stands := list -}}
+{{- range $v.stands -}}
+{{- $stands = append $stands (ternary (printf "%s=%s" .id (toString .name)) .id (not (empty .name))) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "STANDS" "value" (join "," $stands)) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "TRACES_ENABLED" "value" (toString $v.traces.enabled)) -}}
+{{- if $v.traces.enabled -}}
+{{- $env = append $env (dict "name" "TRACES_PROVIDER" "value" $v.traces.provider) -}}
+{{- if hasKey $v.traces "samplingRate" -}}{{- $env = append $env (dict "name" "TRACES_SAMPLING_RATE" "value" (toString $v.traces.samplingRate)) -}}{{- end -}}
+{{- if eq $v.traces.provider "tempo" -}}
+{{- $env = append $env (dict "name" "TRACES_TEMPO_URL" "value" $v.traces.tempo.url) -}}
+{{- with $v.traces.tempo.tenant -}}{{- $env = append $env (dict "name" "TRACES_TEMPO_TENANT" "value" .) -}}{{- end -}}
+{{- with $v.traces.tempo.tokenSecret -}}{{- $env = append $env (dict "name" "TRACES_TEMPO_TOKEN" "valueFrom" (dict "secretKeyRef" .)) -}}{{- end -}}
+{{- else if eq $v.traces.provider "elastic-apm" -}}
+{{- $env = append $env (dict "name" "TRACES_ELASTIC_URL" "value" $v.traces.elasticApm.url) -}}
+{{- $env = append $env (dict "name" "TRACES_ELASTIC_STREAM" "value" $v.traces.elasticApm.stream) -}}
+{{- with $v.traces.elasticApm.logStream -}}{{- $env = append $env (dict "name" "TRACES_ELASTIC_LOG_STREAM" "value" .) -}}{{- end -}}
+{{- with $v.traces.elasticApm.stands -}}{{- $env = append $env (dict "name" "TRACES_ELASTIC_STANDS" "value" (join "," .)) -}}{{- end -}}
+{{- with $v.traces.elasticApm.correlationField -}}{{- $env = append $env (dict "name" "TRACES_ELASTIC_CORRELATION_FIELD" "value" .) -}}{{- end -}}
+{{- $env = append $env (dict "name" "TRACES_ELASTIC_API_KEY" "valueFrom" (dict "secretKeyRef" $v.traces.elasticApm.apiKeySecret)) -}}
+{{- else -}}
+{{- $env = append $env (dict "name" "JAEGER_URL" "value" $v.traces.jaegerUrl) -}}
+{{- end -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "TRACES_IGNORED_ROUTES" "value" (join "," $v.traces.ignoredRoutes)) -}}
+{{- with $v.traces.keptAttributes -}}{{- $env = append $env (dict "name" "TRACES_KEPT_ATTRIBUTES" "value" (join "," .)) -}}{{- end -}}
+{{- if $v.traces.searchAttributes -}}
+{{- $searchAttrs := list -}}
+{{- range $v.traces.searchAttributes -}}
+{{- $searchAttrs = append $searchAttrs (ternary (printf "%s=%s|%s" .key .field .label) (printf "%s=%s" .key .field) (not (empty .label))) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "TRACES_SEARCH_ATTRIBUTES" "value" (join "," $searchAttrs)) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "TRAFFIC_HTTP_P95_WARNING_MS" "value" (toString $v.traffic.httpP95WarningMs)) -}}
+{{- with $v.traffic.istio -}}
+{{- if .enabled -}}
+{{- $env = append $env (dict "name" "TRAFFIC_ISTIO_ENABLED" "value" "true") -}}
+{{- $env = append $env (dict "name" "TRAFFIC_ISTIO_URL" "value" .url) -}}
+{{- $env = append $env (dict "name" "TRAFFIC_ISTIO_STANDS" "value" (toJson .stands)) -}}
+{{- with .tokenSecret -}}{{- $env = append $env (dict "name" "TRAFFIC_ISTIO_TOKEN" "valueFrom" (dict "secretKeyRef" .)) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- with $v.settings.url -}}{{- $env = append $env (dict "name" "SETTINGS_URL" "value" .) -}}{{- end -}}
+{{- with $v.settings.username -}}{{- $env = append $env (dict "name" "SETTINGS_USER" "value" .) -}}{{- end -}}
+{{- with $v.settings.passwordSecret.name -}}
+{{- $env = append $env (dict "name" "SETTINGS_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" . "key" $v.settings.passwordSecret.key))) -}}
+{{- end -}}
+{{- if and $v.settings.caSecret $v.settings.caSecret.name -}}
+{{- $directory := "/etc/eyes/settings-ca" -}}
+{{- $filename := "ca.pem" -}}
+{{- $item := dict "key" $v.settings.caSecret.key "path" $filename -}}
+{{- $env = append $env (dict "name" "SETTINGS_CA_FILE" "value" (printf "%s/%s" $directory $filename)) -}}
+{{- $sourceVolumes = append $sourceVolumes (dict "name" "settings-ca" "secret" (dict "secretName" $v.settings.caSecret.name "defaultMode" 288 "items" (list $item))) -}}
+{{- $sourceMounts = append $sourceMounts (dict "name" "settings-ca" "mountPath" $directory "readOnly" true) -}}
+{{- end -}}
+{{- with $v.settings.label -}}{{- $env = append $env (dict "name" "SETTINGS_LABEL" "value" .) -}}{{- end -}}
+{{- with $v.settings.profiles -}}{{- $env = append $env (dict "name" "SETTINGS_PROFILES" "value" (include "eyes.pairs" .)) -}}{{- end -}}
+{{- $env = append $env (dict "name" "SETTINGS_TEAMS_APPLICATION" "value" $v.settings.teamsApplication) -}}
+{{- $env = append $env (dict "name" "SETTINGS_TEAMS_FILE" "value" $v.settings.teamsFile) -}}
+{{- if $v.kubernetes.enabled -}}
+{{- $env = append $env (dict "name" "KUBERNETES_URL" "value" (printf "https://kubernetes.default.svc.%s" $v.clusterDomain)) -}}
+{{- $namespaces := dict -}}
+{{- range $stand, $list := $v.kubernetes.stands -}}{{- $_ := set $namespaces $stand (join "+" $list) -}}{{- end -}}
+{{- with $namespaces -}}{{- $env = append $env (dict "name" "KUBERNETES_NAMESPACES" "value" (include "eyes.pairs" .)) -}}{{- end -}}
+{{- with $v.kubernetes.extraNamespaces -}}{{- $env = append $env (dict "name" "KUBERNETES_EXTRA_NAMESPACES" "value" (join "," .)) -}}{{- end -}}
+{{- $env = append $env (dict "name" "KUBERNETES_NAMESPACE_TEMPLATE" "value" $v.kubernetes.namespaceTemplate) -}}
+{{- $env = append $env (dict "name" "KUBERNETES_SETTINGS_LABEL_VARIABLE" "value" $v.kubernetes.settingsLabelVariable) -}}
+{{- $env = append $env (dict "name" "KUBERNETES_ACCESS_LABEL_PREFIX" "value" $v.kubernetes.accessLabelPrefix) -}}
+{{- $env = append $env (dict "name" "KUBERNETES_NETWORK_NODE_LABEL" "value" $v.kubernetes.networkNodeLabel) -}}
+{{- end -}}
+{{- with $v.network.zones -}}{{- $env = append $env (dict "name" "NETWORK_ZONES" "value" (include "eyes.pairs" .)) -}}{{- end -}}
+{{- with $v.network.defaultSegment -}}{{- $env = append $env (dict "name" "NETWORK_DEFAULT_SEGMENT" "value" .) -}}{{- end -}}
+{{- with $v.integrations.bridges -}}{{- $env = append $env (dict "name" "INTEGRATION_BRIDGES" "value" (include "eyes.pairs" .)) -}}{{- end -}}
+{{- $env = append $env (dict "name" "INTEGRATION_SYSTEMS_FILE" "value" $v.integrations.systemsFile) -}}
+{{- $env = append $env (dict "name" "MODEL_FILE" "value" $v.model.file) -}}
+{{- $env = append $env (dict "name" "PLATFORM_GIT_HOSTS" "value" (include "eyes.pairs" $v.gitHosts)) -}}
+{{- $catalogGroups := list
+  (dict "key" "data.catalogs" "prefix" "DATA_CATALOG" "variable" "DATA_CATALOGS" "entries" $v.data.catalogs)
+  (dict "key" "data.redisCatalogs" "prefix" "REDIS_CATALOG" "variable" "REDIS_CATALOGS" "entries" $v.data.redisCatalogs)
+  (dict "key" "data.documentCatalogs" "prefix" "DOCUMENT_CATALOG" "variable" "DOCUMENT_CATALOGS" "entries" $v.data.documentCatalogs)
+  (dict "key" "brokers.kafka" "prefix" "KAFKA_CATALOG" "variable" "KAFKA_CATALOGS" "entries" $v.brokers.kafka)
+  (dict "key" "brokers.schemaRegistries" "prefix" "KAFKA_SCHEMA_REGISTRY" "variable" "KAFKA_SCHEMA_REGISTRIES" "entries" $v.brokers.schemaRegistries)
+  (dict "key" "brokers.kafkaConnect" "prefix" "KAFKA_CONNECT" "variable" "KAFKA_CONNECTS" "entries" $v.brokers.kafkaConnect)
+  (dict "key" "brokers.rabbitmq" "prefix" "RABBITMQ_CATALOG" "variable" "RABBITMQ_CATALOGS" "entries" $v.brokers.rabbitmq)
+  (dict "key" "brokers.ibmmq" "prefix" "IBMMQ_CATALOG" "variable" "IBMMQ_CATALOGS" "entries" $v.brokers.ibmmq) -}}
+{{- $credentialFields := dict
+  "username" "USERNAME" "password" "PASSWORD" "token" "TOKEN" "trustCertificates" "TRUST_CERTIFICATES"
+  "clientCertificates" "CLIENT_CERTIFICATES" "clientKey" "CLIENT_KEY" -}}
+{{- $configEvidence := $v.configEvidence | default dict -}}
+{{- with $configEvidence.files -}}
+{{- $directory := "/etc/eyes/config-evidence" -}}
+{{- $files := list -}}
+{{- $sources := list -}}
+{{- $stands := dict -}}
+{{- range . -}}
+{{- if hasKey $stands .stand -}}{{- fail (printf "configEvidence.files repeats stand %s" .stand) -}}{{- end -}}
+{{- $_ := set $stands .stand true -}}
+{{- $filename := printf "%s.json" .stand -}}
+{{- $files = append $files (printf "%s=%s/%s" .stand $directory $filename) -}}
+{{- $item := dict "key" .key "path" $filename -}}
+{{- $sources = append $sources (dict "configMap" (dict "name" .configMap "optional" true "items" (list $item))) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "CONFIG_EVIDENCE_FILES" "value" (join "," $files)) -}}
+{{- $sourceVolumes = append $sourceVolumes (dict "name" "config-evidence" "projected" (dict "sources" $sources)) -}}
+{{- $sourceMounts = append $sourceMounts (dict "name" "config-evidence" "mountPath" $directory "readOnly" true) -}}
+{{- end -}}
+{{- range $group := $catalogGroups -}}
+{{- $catalogs := list -}}
+{{- $catalogIds := dict -}}
+{{- range $i, $catalog := $group.entries -}}
+{{- if hasKey $catalogIds $catalog.id -}}{{- fail (printf "%s repeats id %s" $group.key $catalog.id) -}}{{- end -}}
+{{- $_ := set $catalogIds $catalog.id true -}}
+{{- $settings := omit $catalog "kerberosKeytabSecret" -}}
+{{- range $field, $suffix := $credentialFields -}}
+{{- $secretField := printf "%sSecret" $field -}}
+{{- with index $catalog $secretField -}}
+{{- $_ := unset $settings $secretField -}}
+{{- $name := printf "%s_%d_%s" $group.prefix $i $suffix -}}
+{{- $_ := set $settings (printf "%sEnv" $field) $name -}}
+{{- $env = append $env (dict "name" $name "valueFrom" (dict "secretKeyRef" .)) -}}
+{{- end -}}
+{{- end -}}
+{{- with $catalog.kerberosKeytabSecret -}}
+{{- $volume := printf "kafka-keytab-%d" $i -}}
+{{- $path := printf "/etc/eyes/%s" $volume -}}
+{{- $sourceVolumes = append $sourceVolumes (dict "name" $volume "secret" (dict "secretName" .name "defaultMode" 292 "items" (list (dict "key" .key "path" "service.keytab")))) -}}
+{{- $sourceMounts = append $sourceMounts (dict "name" $volume "mountPath" $path "readOnly" true) -}}
+{{- $_ := set $settings "kerberosKeytab" (printf "%s/service.keytab" $path) -}}
+{{- end -}}
+{{- $catalogs = append $catalogs $settings -}}
+{{- end -}}
+{{- with $catalogs -}}{{- $env = append $env (dict "name" $group.variable "value" (toJson .)) -}}{{- end -}}
+{{- end -}}
+{{- $clusters := list -}}
+{{- $clusterIds := dict -}}
+{{- range $i, $cluster := $v.kubernetes.clusters -}}
+{{- if hasKey $clusterIds $cluster.id -}}{{- fail (printf "kubernetes.clusters repeats id %s" $cluster.id) -}}{{- end -}}
+{{- $_ := set $clusterIds $cluster.id true -}}
+{{- $mountName := printf "kubernetes-token-%d" $i -}}
+{{- $tokenDir := printf "/etc/eyes/%s" $mountName -}}
+{{- $settings := dict "id" $cluster.id "url" $cluster.url "stands" $cluster.stands "tokenFile" (printf "%s/token" $tokenDir) -}}
+{{- with $cluster.extraNamespaces -}}{{- $_ := set $settings "extraNamespaces" . -}}{{- end -}}
+{{- $sourceVolumes = append $sourceVolumes (dict "name" $mountName "secret" (dict "secretName" $cluster.tokenSecret.name "defaultMode" 292 "items" (list (dict "key" $cluster.tokenSecret.key "path" "token")))) -}}
+{{- $sourceMounts = append $sourceMounts (dict "name" $mountName "mountPath" $tokenDir "readOnly" true) -}}
+{{- with $cluster.caSecret -}}
+{{- $caName := printf "kubernetes-ca-%d" $i -}}
+{{- $caDir := printf "/etc/eyes/%s" $caName -}}
+{{- $_ := set $settings "caFile" (printf "%s/ca.crt" $caDir) -}}
+{{- $sourceVolumes = append $sourceVolumes (dict "name" $caName "secret" (dict "secretName" .name "defaultMode" 292 "items" (list (dict "key" .key "path" "ca.crt")))) -}}
+{{- $sourceMounts = append $sourceMounts (dict "name" $caName "mountPath" $caDir "readOnly" true) -}}
+{{- end -}}
+{{- $clusters = append $clusters $settings -}}
+{{- end -}}
+{{- with $clusters -}}{{- $env = append $env (dict "name" "KUBERNETES_CLUSTERS" "value" (toJson .)) -}}{{- end -}}
+{{- if $v.kubernetes.watchList -}}{{- $env = append $env (dict "name" "KUBERNETES_WATCH_LIST" "value" "true") -}}{{- end -}}
+{{- if $v.kubernetes.changeWatch -}}
+{{- $maps := list -}}
+{{- range $ns, $names := $v.kubernetes.configMapNames -}}
+{{- range $names -}}{{- $maps = append $maps (printf "%s/%s" $ns .) -}}{{- end -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "KUBERNETES_CHANGE_WATCH" "value" "true") -}}
+{{- $env = append $env (dict "name" "KUBERNETES_CHANGE_CONFIGMAPS" "value" (join "," $maps)) -}}
+{{- $env = append $env (dict "name" "KUBERNETES_CHANGE_WATCH_LIMIT" "value" (toString $v.kubernetes.changeWatchLimit)) -}}
+{{- $env = append $env (dict "name" "KUBERNETES_CHANGE_DEBOUNCE_MILLIS" "value" (toString $v.kubernetes.changeDebounceMillis)) -}}
+{{- end -}}
+{{- if $v.kubernetes.gatewayApi -}}{{- $env = append $env (dict "name" "KUBERNETES_GATEWAY_API" "value" "true") -}}{{- end -}}
+{{- if $v.kubernetes.openShiftRoutes -}}{{- $env = append $env (dict "name" "KUBERNETES_OPENSHIFT_ROUTES" "value" "true") -}}{{- end -}}
+{{- if $v.kubernetes.istioServiceEntries -}}{{- $env = append $env (dict "name" "KUBERNETES_ISTIO_SERVICE_ENTRIES" "value" "true") -}}{{- end -}}
+{{- if $v.kubernetes.argoCdApplications -}}{{- $env = append $env (dict "name" "KUBERNETES_ARGO_CD_APPLICATIONS" "value" "true") -}}{{- end -}}
+{{- if $v.kubernetes.kedaScaledObjects -}}{{- $env = append $env (dict "name" "KUBERNETES_KEDA_SCALED_OBJECTS" "value" "true") -}}{{- end -}}
+{{- if $v.kubernetes.strimziKafka -}}{{- $env = append $env (dict "name" "KUBERNETES_STRIMZI_KAFKA" "value" "true") -}}{{- end -}}
+{{- with $v.integrations.apiDescriptions -}}{{- $env = append $env (dict "name" "API_DESCRIPTION_SOURCES" "value" (toJson .)) -}}{{- end -}}
+{{- with $v.data.sources -}}{{- $env = append $env (dict "name" "DATA_SOURCES" "value" (include "eyes.pairs" .)) -}}{{- end -}}
+{{- with $v.data.username -}}{{- $env = append $env (dict "name" "DATA_POSTGRES_USER" "value" .) -}}{{- end -}}
+{{- with $v.data.passwordSecret.name -}}
+{{- $env = append $env (dict "name" "DATA_POSTGRES_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" . "key" $v.data.passwordSecret.key))) -}}
+{{- end -}}
+{{- with $v.data.databases -}}{{- $env = append $env (dict "name" "DATA_POSTGRES_DATABASES" "value" (join "," .)) -}}{{- end -}}
+{{- if $v.data.postgresRoutineBodies -}}{{- $env = append $env (dict "name" "DATA_POSTGRES_ROUTINE_BODIES" "value" "true") -}}{{- end -}}
+{{- with $v.replication -}}
+{{- with .operations -}}
+{{- if .enabled -}}{{- $env = append $env (dict "name" "REPLICATION_OPERATIONS_ENABLED" "value" "true") -}}{{- end -}}
+{{- if .allowSlotDrop -}}{{- $env = append $env (dict "name" "REPLICATION_ALLOW_SLOT_DROP" "value" "true") -}}{{- end -}}
+{{- with .protectedEnvironments -}}{{- $env = append $env (dict "name" "REPLICATION_PROTECTED_ENVIRONMENTS" "value" (join "," .)) -}}{{- end -}}
+{{- with .postgresOperatorUsername -}}{{- $env = append $env (dict "name" "REPLICATION_PG_OPERATOR_USER" "value" .) -}}{{- end -}}
+{{- with .postgresOperatorPasswordSecret -}}
+{{- if .name -}}
+{{- $env = append $env (dict "name" "REPLICATION_PG_OPERATOR_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" .name "key" .key))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "HISTORY_DOCUMENTS_DAYS" "value" (printf "%d" (int64 $v.history.documentsDays))) -}}
+{{- $env = append $env (dict "name" "HISTORY_CHANGES_DAYS" "value" (printf "%d" (int64 $v.history.changesDays))) -}}
+{{- $env = append $env (dict "name" "WATCH_ENABLED" "value" (toString $v.watch.enabled)) -}}
+{{- $env = append $env (dict "name" "WATCH_INTERVAL_MILLIS" "value" (printf "%d" (int64 $v.watch.intervalMillis))) -}}
+{{- $env = append $env (dict "name" "WATCH_INITIAL_DELAY_MILLIS" "value" (printf "%d" (int64 $v.watch.initialDelayMillis))) -}}
+{{- with $v.status.probeUrl -}}{{- $env = append $env (dict "name" "STATUS_PROBE_URL" "value" .) -}}{{- end -}}
+{{- with $v.openapi.url -}}{{- $env = append $env (dict "name" "OPENAPI_URL" "value" .) -}}{{- end -}}
+{{- with $v.admin.username -}}{{- $env = append $env (dict "name" "ADMIN_USER" "value" .) -}}{{- end -}}
+{{- with $v.admin.passwordSecret.name -}}
+{{- $env = append $env (dict "name" "ADMIN_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" . "key" $v.admin.passwordSecret.key))) -}}
+{{- end -}}
+{{- $auth := $v.auth -}}
+{{- if kindIs "bool" $auth.requireAuthentication -}}
+{{- $env = append $env (dict "name" "AUTH_REQUIRE_AUTHENTICATION" "value" (toString $auth.requireAuthentication)) -}}
+{{- end -}}
+{{- if kindIs "bool" $auth.localAdminEnabled -}}
+{{- $env = append $env (dict "name" "AUTH_LOCAL_ADMIN_ENABLED" "value" (toString $auth.localAdminEnabled)) -}}
+{{- end -}}
+{{- with $auth.defaultRole -}}{{- $env = append $env (dict "name" "AUTH_DEFAULT_ROLES" "value" .) -}}{{- end -}}
+{{- $env = append $env (dict "name" "AUTH_TEAM_EDIT_ROLES" "value" (join "," $auth.teamEditRoles)) -}}
+{{- with $auth.analysisAllowedUsers -}}{{- $env = append $env (dict "name" "EYES_ANALYSIS_ALLOWED_USERS" "value" (join "," .)) -}}{{- end -}}
+{{- if $auth.analysisPublic -}}{{- $env = append $env (dict "name" "EYES_ANALYSIS_PUBLIC" "value" "true") -}}{{- end -}}
+{{- $oidc := $auth.oidc -}}
+{{- if $oidc.enabled -}}
+{{- $env = append $env (dict "name" "OIDC_ENABLED" "value" "true") -}}
+{{- $env = append $env (dict "name" "OIDC_ISSUER_URL" "value" $oidc.issuerUrl) -}}
+{{- $env = append $env (dict "name" "OIDC_CLIENT_ID" "value" $oidc.clientId) -}}
+{{- $env = append $env (dict "name" "OIDC_CLIENT_SECRET" "valueFrom" (dict "secretKeyRef" $oidc.clientSecret)) -}}
+{{- $env = append $env (dict "name" "OIDC_PUBLIC_URL" "value" $oidc.publicUrl) -}}
+{{- $env = append $env (dict "name" "OIDC_ROLE_CLAIMS" "value" (join "," $oidc.rolesClaims)) -}}
+{{- $env = append $env (dict "name" "OIDC_ROLE_MAPPING" "value" (toJson $oidc.roleMapping)) -}}
+{{- with $oidc.scopes -}}{{- $env = append $env (dict "name" "OIDC_SCOPES" "value" (join "," .)) -}}{{- end -}}
+{{- with $oidc.usernameClaim -}}{{- $env = append $env (dict "name" "OIDC_USERNAME_CLAIM" "value" .) -}}{{- end -}}
+{{- if $oidc.trustUnverifiedEmail -}}{{- $env = append $env (dict "name" "OIDC_TRUST_UNVERIFIED_EMAIL" "value" "true") -}}{{- end -}}
+{{- $env = append $env (dict "name" "OIDC_ROLE_RECHECK_SECONDS" "value" (printf "%d" (int64 $oidc.roleRecheckSeconds))) -}}
+{{- $env = append $env (dict "name" "OIDC_LOGOUT" "value" (toString $oidc.logout)) -}}
+{{- if $oidc.sessionEncryptionKeySecret.name -}}
+{{- $env = append $env (dict "name" "OIDC_SESSION_ENCRYPTION_KEY" "valueFrom" (dict "secretKeyRef" $oidc.sessionEncryptionKeySecret)) -}}
+{{- end -}}
+{{- if $oidc.caSecret.name -}}
+{{- $directory := "/etc/eyes/oidc-ca" -}}
+{{- $filename := "ca.pem" -}}
+{{- $item := dict "key" $oidc.caSecret.key "path" $filename -}}
+{{- $env = append $env (dict "name" "OIDC_CA_FILE" "value" (printf "%s/%s" $directory $filename)) -}}
+{{- $sourceVolumes = append $sourceVolumes (dict "name" "oidc-ca" "secret" (dict "secretName" $oidc.caSecret.name "defaultMode" 288 "items" (list $item))) -}}
+{{- $sourceMounts = append $sourceMounts (dict "name" "oidc-ca" "mountPath" $directory "readOnly" true) -}}
+{{- end -}}
+{{- end -}}
+{{- if $v.license.secret.name -}}
+{{- $env = append $env (dict "name" "LICENSE_FILE" "value" "/etc/eyes/license/license.key") -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "LICENSE_WINDOW_DAYS" "value" (printf "%d" (int64 $v.license.windowDays))) -}}
+{{- with $v.connections -}}
+{{- if and .encryptionKeySecret .encryptionKeySecret.name -}}
+{{- $env = append $env (dict "name" "EYES_SECRETS_KEY" "valueFrom" (dict "secretKeyRef" .encryptionKeySecret)) -}}
+{{- end -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "MANIFEST_MAX_BYTES" "value" (printf "%d" (int64 $v.manifests.maxBytes))) -}}
+{{- $env = append $env (dict "name" "MANIFEST_MAX_ENTRIES" "value" (printf "%d" (int64 $v.manifests.maxEntries))) -}}
+{{- $env = append $env (dict "name" "MANIFEST_CACHE_ENTRIES" "value" (printf "%d" (int64 $v.manifests.cacheEntries))) -}}
+{{- if $v.manifests.publishTokenSecret.name -}}
+{{- $env = append $env (dict "name" "REGISTRY_PUBLISH_TOKEN" "valueFrom" (dict "secretKeyRef" $v.manifests.publishTokenSecret)) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "MCP_ENABLED" "value" (toString $v.mcp.enabled)) -}}
+{{- if $v.mcp.enabled -}}
+{{- if $v.mcp.tokensSecret.name -}}
+{{- $env = append $env (dict "name" "MCP_TOKENS" "valueFrom" (dict "secretKeyRef" $v.mcp.tokensSecret)) -}}
+{{- end -}}
+{{- with $v.mcp.oidcAudience -}}
+{{- if not $oidc.enabled -}}{{- fail "mcp.oidcAudience requires auth.oidc.enabled" -}}{{- end -}}
+{{- $env = append $env (dict "name" "MCP_OIDC_AUDIENCE" "value" .) -}}
+{{- end -}}
+{{- with $v.mcp.allowedOrigins -}}{{- $env = append $env (dict "name" "MCP_ALLOWED_ORIGINS" "value" (join "," .)) -}}{{- end -}}
+{{- $env = append $env (dict "name" "MCP_REQUESTS_PER_MINUTE" "value" (printf "%d" (int64 $v.mcp.requestsPerMinute))) -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "TEAM_ROLES" "value" (join "," $v.teams.roles)) -}}
+{{- /* The platform observes; it is not traced itself. */ -}}
+{{- $env = append $env (dict "name" "OTEL_JAVAAGENT_ENABLED" "value" "false") -}}
+{{- if $p.nativeImage -}}
+{{- if $trust -}}
+{{- $env = append $env (dict "name" "EYES_TRUST_CA_DIR" "value" "/etc/eyes/ca") -}}
+{{- end -}}
+{{- else -}}
+{{- $env = append $env (dict "name" "JAVA_TOOL_OPTIONS" "value" "-XX:MaxRAMPercentage=70.0") -}}
+{{- if $trust -}}
+{{- $env = append $env (dict "name" "JDK_JAVA_OPTIONS" "value" "-Djavax.net.ssl.trustStore=/etc/eyes/truststore/cacerts.p12 -Djavax.net.ssl.trustStoreType=PKCS12") -}}
+{{- end -}}
+{{- end -}}
+{{- $env = concat $env $p.extraEnv -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-platform
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+spec:
+  replicas: {{ $p.replicas }}
+  revisionHistoryLimit: 5
+  # A new pod is ready before an old one goes: reading never stops during an upgrade.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "eyes.selector" (dict "root" . "component" "platform") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "eyes.labels" . | nindent 8 }}
+        app.kubernetes.io/component: platform
+        {{- with (omit ($p.podLabels | default dict) "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "app.kubernetes.io/managed-by" "app.kubernetes.io/version" "helm.sh/chart") }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or $v.trust.certificates $p.podAnnotations }}
+      annotations:
+        {{- if $v.trust.certificates }}
+        checksum/trust: {{ $v.trust.certificates | sha256sum }}
+        {{- end }}
+        {{- with $p.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $fullname }}-platform
+      # The token is mounted only when the platform reads the cluster.
+      automountServiceAccountToken: {{ $v.kubernetes.enabled }}
+      enableServiceLinks: false
+      {{- with $v.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "eyes.podSecurityContext" $p | nindent 8 }}
+      topologySpreadConstraints:
+        {{- include "eyes.spread" (dict "root" . "component" "platform" "when" $p.spreadOverNodes) | nindent 8 }}
+      {{- with $p.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $p.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $p.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      {{- if and $trust (not $p.nativeImage) }}
+      initContainers:
+        # The JDK's roots and the organisation's in one store, made anew at every start in a volume of the pod.
+        - name: truststore
+          image: {{ include "eyes.image" (dict "root" . "image" $p.image) }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command:
+            - sh
+            - -ec
+            - |
+              store=/etc/eyes/truststore/cacerts.p12
+              # "changeit" is the JDK's published default for its own store, not a secret. The new store keeps
+              # neither a password nor a seal, so the platform reads it with none.
+              plain="-J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -J-Dkeystore.pkcs12.macAlgorithm=NONE"
+              keytool $plain -importkeystore -noprompt -srckeystore "$JAVA_HOME/lib/security/cacerts" -srcstorepass changeit -destkeystore "$store" -deststoretype PKCS12 -deststorepass changeit >/tmp/keytool.log 2>&1 || { cat /tmp/keytool.log >&2; exit 1; }
+              mkdir -p /tmp/ca
+              for file in /etc/eyes/ca/*; do
+                awk -v prefix="/tmp/ca/$(basename "$file")" '/-----BEGIN CERTIFICATE-----/ { n++; out = prefix "-" n ".pem" } out { print > out } /-----END CERTIFICATE-----/ { close(out); out = "" }' "$file"
+              done
+              count=0
+              for cert in /tmp/ca/*.pem; do
+                [ -e "$cert" ] || continue
+                keytool $plain -importcert -noprompt -keystore "$store" -storepass changeit -alias "organisation-$(basename "$cert" .pem)" -file "$cert" >/tmp/keytool.log 2>&1 || { cat /tmp/keytool.log >&2; exit 1; }
+                count=$((count + 1))
+              done
+              [ "$count" -gt 0 ] || { echo "no certificate among the organisation's roots" >&2; exit 1; }
+              echo "organisation roots added: $count"
+          env:
+            - name: OTEL_JAVAAGENT_ENABLED
+              value: "false"
+          securityContext:
+            {{- include "eyes.containerSecurityContext" $p | nindent 12 }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: ca
+              mountPath: /etc/eyes/ca
+              readOnly: true
+            - name: truststore
+              mountPath: /etc/eyes/truststore
+      {{- end }}
+      containers:
+        - name: platform
+          image: {{ include "eyes.image" (dict "root" . "image" $p.image) }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            {{- toYaml $env | nindent 12 }}
+          # Migrations run before the platform answers: Flyway holds a lock, so replicas starting together wait in turn.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # The pod leaves the Service's endpoints before it stops taking requests.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          securityContext:
+            {{- include "eyes.containerSecurityContext" $p | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $v.license.secret.name }}
+            - name: license
+              mountPath: /etc/eyes/license
+              readOnly: true
+            {{- end }}
+            {{- if $trust }}
+            {{- if $p.nativeImage }}
+            - name: ca
+              mountPath: /etc/eyes/ca
+              readOnly: true
+            {{- else }}
+            - name: truststore
+              mountPath: /etc/eyes/truststore
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- with $sourceMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- with $sourceVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        {{- if $v.license.secret.name }}
+        # A mounted Secret, not a subPath: a renewed key reaches the pod, and the platform reads it again on its own.
+        - name: license
+          secret:
+            secretName: {{ $v.license.secret.name | quote }}
+            # 0440: the pod's group reads it.
+            defaultMode: 288
+            items:
+              - key: {{ $v.license.secret.key | quote }}
+                path: license.key
+        {{- end }}
+        {{- if $trust }}
+        - name: ca
+          configMap:
+            name: {{ $v.trust.configMap | default (printf "%s-trust" $fullname) }}
+        {{- if not $p.nativeImage }}
+        - name: truststore
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
+        {{- end }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-platform
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "eyes.selector" (dict "root" . "component" "platform") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-platform
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+  {{- with $v.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-platform
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "eyes.selector" (dict "root" . "component" "platform") | nindent 6 }}
+{{- if $v.trust.certificates }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-trust
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+data:
+  organisation.pem: |
+    {{- $v.trust.certificates | trim | nindent 4 }}
+{{- end }}

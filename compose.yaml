@@ -1,0 +1,87 @@
+# Быстрый локальный пилот Eyes (PostgreSQL платформы + platform + console).
+# Подходит для первичной оценки в Community-режиме (до 10 сервисов, до 2 стендов) или с LICENSE_KEY.
+# Для промышленного деплоя в Kubernetes используйте Helm-чарт (./eyes-0.2.2.tgz), values-quickstart.yaml и INSTALL.md.
+#
+# После загрузки образов и создания .env из INSTALL.md §5 выполните
+#   docker compose --env-file .env -f compose.yaml up -d --wait --wait-timeout 180
+# Консоль откроется на http://127.0.0.1:8090 (для внешнего доступа задайте EYES_BIND=0.0.0.0)
+
+services:
+  postgres:
+    image: ${EYES_POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: eyes
+      POSTGRES_USER: eyes
+      POSTGRES_PASSWORD: ${EYES_DB_PASSWORD:?Set EYES_DB_PASSWORD in .env (INSTALL.md 5)}
+    volumes:
+      - eyes-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eyes -d eyes"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  platform:
+    image: ${EYES_PLATFORM_IMAGE:-eyes-platform:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PLATFORM_DB_URL: jdbc:postgresql://postgres:5432/eyes
+      PLATFORM_DB_USER: eyes
+      PLATFORM_DB_PASSWORD: ${EYES_DB_PASSWORD:?Set EYES_DB_PASSWORD in .env (INSTALL.md 5)}
+      ADMIN_USER: ${EYES_ADMIN_USER:-${EYES_ADMIN_USERNAME:-admin}}
+      ADMIN_PASSWORD: ${EYES_ADMIN_PASSWORD:?Set EYES_ADMIN_PASSWORD in .env (INSTALL.md 5)}
+      AUTH_REQUIRE_AUTHENTICATION: "true"
+      AUTH_LOCAL_ADMIN_ENABLED: "true"
+      AUTH_COOKIE_SECURE: "false"
+      LICENSE_KEY: ${LICENSE_KEY:-}
+      EYES_SCAN_EVENT_TOKEN: ${EYES_SCAN_EVENT_TOKEN:-}
+      EYES_SCAN_JENKINS_JOB: ${EYES_SCAN_JENKINS_JOB:-}
+      EYES_SCAN_JENKINS_USER: ${EYES_SCAN_JENKINS_USER:-}
+      EYES_SCAN_JENKINS_TOKEN: ${EYES_SCAN_JENKINS_TOKEN:-}
+      PLATFORM_ENVIRONMENT: ${PLATFORM_ENVIRONMENT:-default}
+      STANDS: ${STANDS:-}
+      TRACES_ENABLED: "${TRACES_ENABLED:-false}"
+      TRACES_PROVIDER: ${TRACES_PROVIDER:-jaeger}
+      TRACES_ELASTIC_URL: ${TRACES_ELASTIC_URL:-}
+      TRACES_ELASTIC_STREAM: ${TRACES_ELASTIC_STREAM:-}
+      TRACES_ELASTIC_LOG_STREAM: ${TRACES_ELASTIC_LOG_STREAM:-}
+      TRACES_ELASTIC_STANDS: ${TRACES_ELASTIC_STANDS:-}
+      TRACES_ELASTIC_CORRELATION_FIELD: ${TRACES_ELASTIC_CORRELATION_FIELD:-}
+      TRACES_ELASTIC_API_KEY: ${TRACES_ELASTIC_API_KEY:-}
+      TRACES_SEARCH_ATTRIBUTES: ${TRACES_SEARCH_ATTRIBUTES:-}
+      TRACES_TEMPO_URL: ${TRACES_TEMPO_URL:-}
+      TRACES_TEMPO_TENANT: ${TRACES_TEMPO_TENANT:-}
+      TRACES_TEMPO_TOKEN: ${TRACES_TEMPO_TOKEN:-}
+      JAEGER_URL:
+
+  console:
+    image: ${EYES_CONSOLE_IMAGE:-eyes-console:latest}
+    restart: unless-stopped
+    depends_on:
+      platform:
+        condition: service_started
+        restart: true
+    environment:
+      PLATFORM_UPSTREAM: platform:8080
+      RESOLVER: 127.0.0.11
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -T 3 -qO- http://platform:8080/actuator/health/readiness
+          | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"'
+          && wget -T 3 -qO- http://127.0.0.1:8080/platform/api/platform/auth/me
+          | grep -Eq '"signInAvailable"[[:space:]]*:[[:space:]]*true'
+      interval: 5s
+      timeout: 8s
+      start_period: 90s
+      retries: 3
+    ports:
+      - "${EYES_BIND:-127.0.0.1}:${EYES_PORT:-8090}:8080"
+
+volumes:
+  eyes-pg-data:

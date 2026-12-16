@@ -1,0 +1,1331 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Eyes chart values",
+  "description": "Every object is closed: a key the chart does not know is refused before anything is installed. Secrets are referenced by the name of an existing Secret and a key in it, never given.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "platform", "console", "database", "license", "networkPolicy"],
+  "properties": {
+    "global": { "type": "object" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9._-]+)*)?/?$" },
+        "pullPolicy": { "enum": ["IfNotPresent", "Always", "Never"] },
+        "pullSecrets": { "type": "array", "items": { "$ref": "#/definitions/name" } }
+      }
+    },
+    "clusterDomain": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },
+    "platform": {
+      "allOf": [
+        { "$ref": "#/definitions/component" },
+        {
+          "properties": {
+            "extraEnv": { "type": "array", "items": { "$ref": "#/definitions/envVar" } },
+            "nativeImage": { "type": "boolean" },
+            "resolver": false
+          }
+        }
+      ]
+    },
+    "console": {
+      "allOf": [
+        { "$ref": "#/definitions/component" },
+        {
+          "required": ["resolver"],
+          "properties": {
+            "resolver": { "type": "string", "minLength": 1 },
+            "extraEnv": false,
+            "nativeImage": false
+          }
+        }
+      ]
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "secret"],
+      "properties": {
+        "url": {
+          "description": "A JDBC URL of PostgreSQL without credentials: they come from the Secret.",
+          "type": "string",
+          "pattern": "^jdbc:postgresql://[^@\\s]+$",
+          "not": { "$ref": "#/definitions/jdbcCredentials" }
+        },
+        "username": { "type": "string" },
+        "maxPoolSize": { "type": "integer", "minimum": 2, "maximum": 100 },
+        "secret": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "passwordKey"],
+          "properties": {
+            "name": { "$ref": "#/definitions/name" },
+            "passwordKey": { "$ref": "#/definitions/key" },
+            "usernameKey": { "type": "string", "pattern": "^([-._a-zA-Z0-9]+)?$" }
+          }
+        }
+      },
+      "if": { "properties": { "secret": { "properties": { "usernameKey": { "const": "" } } } } },
+      "then": { "required": ["username"], "properties": { "username": { "minLength": 1 } } }
+    },
+    "environment": { "type": "string", "pattern": "^[^=,\\s]+$" },
+    "stands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[^=,\\s]+$" },
+          "name": { "type": "string", "pattern": "^[^=,]*$" }
+        }
+      }
+    },
+    "license": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secret": { "$ref": "#/definitions/secretRef" },
+        "windowDays": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "connections": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "encryptionKeySecret": { "$ref": "#/definitions/secretRef" }
+      }
+    },
+    "admin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "username": { "type": "string" },
+        "passwordSecret": { "$ref": "#/definitions/secretRef" }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requireAuthentication": { "type": ["boolean", "null"] },
+        "localAdminEnabled": { "type": ["boolean", "null"] },
+        "defaultRole": { "type": "string", "pattern": "^([a-z][a-z0-9_-]{0,39})?$" },
+        "teamEditRoles": { "$ref": "#/definitions/words" },
+        "analysisAllowedUsers": { "$ref": "#/definitions/words" },
+        "analysisPublic": { "type": "boolean" },
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "issuerUrl": { "type": "string", "pattern": "^(https://[^/@?#\\s]+(/[^?#\\s]*)?)?$" },
+            "clientId": { "type": "string", "pattern": "^[^\\s,]*$" },
+            "clientSecret": { "$ref": "#/definitions/secretRef" },
+            "roleRecheckSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+            "sessionEncryptionKeySecret": { "$ref": "#/definitions/secretRef" },
+            "publicUrl": { "type": "string", "pattern": "^(https://[^/@?#\\s]+/?)?$" },
+            "caSecret": { "$ref": "#/definitions/secretRef" },
+            "rolesClaims": { "$ref": "#/definitions/words" },
+            "roleMapping": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$" },
+                  { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$" } }
+                ]
+              }
+            },
+            "scopes": { "$ref": "#/definitions/words" },
+            "usernameClaim": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+            "trustUnverifiedEmail": { "type": "boolean" },
+            "logout": { "type": "boolean" }
+          },
+          "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
+          "then": {
+            "required": ["issuerUrl", "clientId", "clientSecret", "publicUrl"],
+            "properties": {
+              "issuerUrl": { "minLength": 1 },
+              "clientId": { "minLength": 1 },
+              "clientSecret": { "properties": { "name": { "minLength": 1 }, "key": { "minLength": 1 } } },
+              "publicUrl": { "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": { "$ref": "#/definitions/urlOrEmpty" },
+        "username": { "type": "string" },
+        "passwordSecret": { "$ref": "#/definitions/secretRef" },
+        "caSecret": { "$ref": "#/definitions/secretRef" },
+        "label": { "type": "string" },
+        "profiles": { "$ref": "#/definitions/pairs" },
+        "teamsApplication": { "type": "string", "minLength": 1 },
+        "teamsFile": { "type": "string", "minLength": 1 }
+      }
+    },
+    "configEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files"],
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["stand", "configMap", "key"],
+            "properties": {
+              "stand": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+              "configMap": { "$ref": "#/definitions/name" },
+              "key": { "allOf": [{ "$ref": "#/definitions/key" }, { "maxLength": 253, "not": { "pattern": "^\\.($|\\.)" } }] }
+            }
+          }
+        }
+      }
+    },
+    "traces": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "provider": { "enum": ["jaeger", "tempo", "elastic-apm"] },
+        "samplingRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "jaegerUrl": { "$ref": "#/definitions/urlOrEmpty" },
+        "tempo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "$ref": "#/definitions/traceUrl" },
+            "tenant": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.-]*$" },
+            "tokenSecret": { "$ref": "#/definitions/catalogSecret" }
+          }
+        },
+        "elasticApm": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "$ref": "#/definitions/traceUrl" },
+            "stream": {
+              "type": "string", "pattern": "^([a-z0-9][a-z0-9._-]{0,199})?$", "not": { "pattern": "^(logs|metrics)-" },
+              "if": { "pattern": "\\.otel-" }, "then": { "pattern": "^traces-[a-z0-9][a-z0-9._]*\\.otel-[a-z0-9][a-z0-9._-]*$" }
+            },
+            "logStream": {
+              "type": "string", "pattern": "^([a-z0-9][a-z0-9._-]{0,199})?$", "not": { "pattern": "^(traces|metrics)-" },
+              "if": { "pattern": "\\.otel-" }, "then": { "pattern": "^logs-[a-z0-9][a-z0-9._]*\\.otel-[a-z0-9][a-z0-9._-]*$" }
+            },
+            "stands": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" } },
+            "correlationField": { "type": "string", "maxLength": 128, "pattern": "^([A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)*)?$" },
+            "apiKeySecret": { "$ref": "#/definitions/catalogSecret" }
+          }
+        },
+        "ignoredRoutes": { "$ref": "#/definitions/words" },
+        "keptAttributes": { "$ref": "#/definitions/words" },
+        "searchAttributes": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "field"],
+            "properties": {
+              "key": { "type": "string", "minLength": 1, "maxLength": 48, "pattern": "^[a-z0-9][a-z0-9._-]{0,47}$" },
+              "field": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)*$" },
+              "label": { "type": "string", "maxLength": 64 }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "enabled": { "const": true }, "provider": { "const": "jaeger" } } },
+          "then": { "required": ["jaegerUrl"], "properties": { "jaegerUrl": { "minLength": 1 } } }
+        },
+        {
+          "if": { "properties": { "enabled": { "const": true }, "provider": { "const": "tempo" } } },
+          "then": { "required": ["tempo"], "properties": { "tempo": { "required": ["url"], "properties": { "url": { "minLength": 1 } } } } }
+        },
+        {
+          "if": { "properties": { "enabled": { "const": true }, "provider": { "const": "elastic-apm" } } },
+          "then": {
+            "required": ["elasticApm"],
+            "properties": { "elasticApm": { "required": ["url", "stream", "apiKeySecret"], "properties": { "url": { "minLength": 1 }, "stream": { "minLength": 1 } } } }
+          }
+        }
+      ]
+    },
+    "traffic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "httpP95WarningMs": { "type": "number", "exclusiveMinimum": 0 },
+        "istio": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "url": { "$ref": "#/definitions/traceUrl" },
+            "tokenSecret": { "$ref": "#/definitions/catalogSecret" },
+            "stands": {
+              "type": "object",
+              "maxProperties": 32,
+              "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["namespaces"],
+                "properties": {
+                  "namespaces": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/definitions/namespace" } },
+                  "cluster": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+                }
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
+              "then": { "required": ["url", "stands"], "properties": { "url": { "minLength": 1 }, "stands": { "minProperties": 1 } } }
+            },
+            {
+              "if": { "required": ["enabled", "tokenSecret"], "properties": { "enabled": { "const": true } } },
+              "then": { "properties": { "url": { "pattern": "^https://" } } }
+            }
+          ]
+        }
+      }
+    },
+    "kubernetes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clusters": { "type": "array", "maxItems": 32, "items": { "$ref": "#/definitions/kubernetesCluster" } },
+        "configMapNames": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/namespace" },
+          "additionalProperties": { "type": "array", "maxItems": 100, "uniqueItems": true, "items": { "$ref": "#/definitions/name" } }
+        },
+        "watchList": { "type": "boolean" },
+        "changeWatch": { "type": "boolean" },
+        "changeWatchLimit": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "changeDebounceMillis": { "type": "integer", "minimum": 500, "maximum": 10000 },
+        "gatewayApi": { "type": "boolean" },
+        "openShiftRoutes": { "type": "boolean" },
+        "istioServiceEntries": { "type": "boolean" },
+        "argoCdApplications": { "type": "boolean" },
+        "kedaScaledObjects": { "type": "boolean" },
+        "strimziKafka": { "type": "boolean" },
+        "strimziRestart": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "stands": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[^=,+\\s]+$" },
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/definitions/namespace" }
+          }
+        },
+        "extraNamespaces": { "type": "array", "items": { "$ref": "#/definitions/namespace" } },
+        "namespaceTemplate": { "type": "string" },
+        "settingsLabelVariable": { "type": "string" },
+        "accessLabelPrefix": { "type": "string" },
+        "networkNodeLabel": { "type": "string" },
+        "calico": { "type": "boolean" }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespaceLabels": { "type": "boolean" },
+        "create": { "type": "boolean" },
+        "clusterRole": { "type": "boolean" }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "zones": { "$ref": "#/definitions/pairs" },
+        "defaultSegment": { "type": "string" }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalogs": { "type": "array", "maxItems": 64, "items": { "$ref": "#/definitions/dataCatalog" } },
+        "redisCatalogs": { "type": "array", "maxItems": 64, "items": { "$ref": "#/definitions/redisCatalog" } },
+        "documentCatalogs": { "type": "array", "maxItems": 64, "items": { "$ref": "#/definitions/documentCatalog" } },
+        "sources": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[^=,\\s]+$" },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^jdbc:postgresql://[^@,\\s]+$",
+            "not": { "$ref": "#/definitions/jdbcCredentials" }
+          }
+        },
+        "username": { "type": "string" },
+        "passwordSecret": { "$ref": "#/definitions/secretRef" },
+        "databases": { "$ref": "#/definitions/words" },
+        "postgresRoutineBodies": { "type": "boolean" }
+      }
+    },
+    "brokers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kafka": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/kafkaCatalog"
+          }
+        },
+        "schemaRegistries": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/definitions/schemaRegistryCatalog"
+          }
+        },
+        "kafkaConnect": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/definitions/kafkaConnectCatalog"
+          }
+        },
+        "rabbitmq": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/definitions/rabbitCatalog"
+          }
+        },
+        "ibmmq": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/definitions/ibmMqCatalog"
+          }
+        }
+      }
+    },
+    "replication": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operations": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "allowSlotDrop": { "type": "boolean" },
+            "protectedEnvironments": { "$ref": "#/definitions/words" },
+            "postgresOperatorUsername": { "type": "string" },
+            "postgresOperatorPasswordSecret": { "$ref": "#/definitions/secretRef" }
+          }
+        }
+      }
+    },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiDescriptions": { "type": "array", "maxItems": 64, "items": { "$ref": "#/definitions/apiDescriptions" } },
+        "bridges": { "$ref": "#/definitions/pairs" },
+        "systemsFile": { "type": "string", "minLength": 1 }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "file": { "type": "string", "minLength": 1 } }
+    },
+    "gitHosts": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?$"
+      },
+      "additionalProperties": {
+        "enum": ["gitlab", "github", "bitbucket"]
+      }
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "documentsDays": { "type": "integer", "minimum": 1 },
+        "changesDays": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "watch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "intervalMillis": { "type": "integer", "minimum": 100 },
+        "initialDelayMillis": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "probeUrl": { "$ref": "#/definitions/urlOrEmpty" } }
+    },
+    "openapi": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "url": { "$ref": "#/definitions/urlOrEmpty" } }
+    },
+    "manifests": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxBytes": { "type": "integer", "minimum": 1024 },
+        "maxEntries": { "type": "integer", "minimum": 1 },
+        "cacheEntries": { "type": "integer", "minimum": 0 },
+        "publishTokenSecret": { "$ref": "#/definitions/secretRef" }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "tokensSecret": { "$ref": "#/definitions/secretRef" },
+        "oidcAudience": { "type": "string", "pattern": "^\\S*$" },
+        "allowedOrigins": { "$ref": "#/definitions/words" },
+        "requestsPerMinute": { "type": "integer", "minimum": 1 }
+      },
+      "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
+      "then": {
+        "anyOf": [
+          { "required": ["tokensSecret"], "properties": { "tokensSecret": { "properties": { "name": { "minLength": 1 } } } } },
+          { "required": ["oidcAudience"], "properties": { "oidcAudience": { "minLength": 1 } } }
+        ]
+      }
+    },
+    "teams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "roles": { "$ref": "#/definitions/words" } }
+    },
+    "trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "certificates": {
+          "description": "PEM certificates only: a private key is refused.",
+          "type": "string",
+          "not": { "pattern": "PRIVATE KEY" },
+          "anyOf": [{ "const": "" }, { "pattern": "-----BEGIN CERTIFICATE-----" }]
+        },
+        "configMap": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$" }
+      },
+      "not": {
+        "required": ["certificates", "configMap"],
+        "properties": {
+          "certificates": { "minLength": 1 },
+          "configMap": { "minLength": 1 }
+        }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "annotations": { "$ref": "#/definitions/stringMap" } }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
+        "annotations": { "$ref": "#/definitions/stringMap" },
+        "hosts": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(\\*\\.)?[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
+        },
+        "tls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["secretName"],
+            "properties": {
+              "secretName": { "$ref": "#/definitions/name" },
+              "hosts": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "enabled": { "const": true } } },
+      "then": { "properties": { "hosts": { "minItems": 1 } } }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "dns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["namespace", "podLabels"],
+          "properties": {
+            "namespace": { "$ref": "#/definitions/namespace" },
+            "podLabels": { "$ref": "#/definitions/stringMap" }
+          }
+        },
+        "kubernetesApi": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cidrs": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$" } },
+            "ports": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+          }
+        },
+        "platformEgress": { "type": "array", "items": { "type": "object" } },
+        "consoleFrom": { "type": "array", "items": { "type": "object" } },
+        "platformFrom": { "type": "array", "items": { "type": "object" } }
+      }
+    }
+  },
+  "definitions": {
+    "jdbcCredentials": { "pattern": "[?&;]([Uu][Ss][Ee][Rr]([Nn][Aa][Mm][Ee])?|([Ss][Ss][Ll])?[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])=" },
+    "name": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$", "maxLength": 253 },
+    "namespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
+    "key": { "type": "string", "pattern": "^[-._a-zA-Z0-9]+$" },
+    "secretRef": {
+      "description": "A key of an existing Secret. Both empty: not used.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "key"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$" },
+        "key": { "type": "string", "pattern": "^([-._a-zA-Z0-9]+)?$" }
+      },
+      "if": { "properties": { "name": { "minLength": 1 } } },
+      "then": { "properties": { "key": { "minLength": 1 } } }
+    },
+    "dataCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "environment", "engine", "url"],
+      "properties": {
+        "id": { "$ref": "#/definitions/catalogId", "not": { "const": "postgresql" } },
+        "environment": { "$ref": "#/definitions/catalogId" },
+        "engine": { "enum": ["postgresql", "mysql", "mariadb", "oracle", "sqlserver", "clickhouse"] },
+        "url": {
+          "type": "string",
+          "pattern": "^jdbc:[^\\s]+$",
+          "not": {
+            "anyOf": [
+              { "pattern": "//[^/\\s]+@" },
+              { "pattern": "^jdbc:oracle:[^:]+:[^@]+@" },
+              { "$ref": "#/definitions/jdbcCredentials" }
+            ]
+          }
+        },
+        "databases": { "type": "array", "maxItems": 100, "items": { "type": "string", "minLength": 1 } },
+        "usernameSecret": { "$ref": "#/definitions/catalogSecret" },
+        "passwordSecret": { "$ref": "#/definitions/catalogSecret" }
+      }
+    },
+    "redisCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "environment", "address", "usernameSecret", "passwordSecret"],
+      "properties": {
+        "id": { "$ref": "#/definitions/catalogId" },
+        "environment": { "$ref": "#/definitions/catalogId" },
+        "address": { "type": "string", "pattern": "^rediss?://[^@/?#\\s]+/?$" },
+        "databaseCount": { "type": "integer", "minimum": 1 },
+        "durableStore": { "type": "boolean" },
+        "inspectRdbSchedule": { "type": "boolean" },
+        "keyspaceScopes": {
+          "type": "array", "maxItems": 4, "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "prefix"],
+            "properties": {
+              "id": { "$ref": "#/definitions/catalogId" },
+              "prefix": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9:._/-]{0,63}$" }
+            }
+          }
+        },
+        "usernameSecret": { "$ref": "#/definitions/catalogSecret" },
+        "passwordSecret": { "$ref": "#/definitions/catalogSecret" }
+      }
+    },
+    "documentCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "environment", "engine", "url", "scopes"],
+      "dependencies": { "usernameSecret": ["passwordSecret"], "passwordSecret": ["usernameSecret"] },
+      "properties": {
+        "id": { "$ref": "#/definitions/catalogId" },
+        "environment": { "$ref": "#/definitions/catalogId" },
+        "engine": { "enum": ["mongodb", "elasticsearch", "opensearch"] },
+        "url": { "type": "string", "pattern": "^(mongodb(\\+srv)?|https?)://[^@?#\\s]+$" },
+        "scopes": {
+          "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "authDatabase": { "type": "string", "minLength": 1 },
+        "usernameSecret": { "$ref": "#/definitions/catalogSecret" },
+        "passwordSecret": { "$ref": "#/definitions/catalogSecret" }
+      }
+    },
+    "kafkaCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "environment",
+        "bootstrapServers",
+        "protocol"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "environment": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "kubernetesCluster": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "bootstrapServers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[^@/,?#=\\s]+:[0-9]{1,5}$"
+          }
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "mapCluster": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "protocol": {
+          "enum": [
+            "SSL",
+            "SASL_SSL",
+            "SASL_PLAINTEXT",
+            "PLAINTEXT"
+          ]
+        },
+        "mechanism": {
+          "enum": [
+            "PLAIN",
+            "SCRAM-SHA-256",
+            "SCRAM-SHA-512",
+            "GSSAPI"
+          ]
+        },
+        "usernameSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "passwordSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "trustCertificatesSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "clientCertificatesSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "clientKeySecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "kerberosKeytabSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "kerberosPrincipal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "kerberosService": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "describeAcls": {
+          "type": "boolean"
+        },
+        "topicPrefixes": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 249
+          }
+        },
+        "groupPrefixes": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 249
+          }
+        },
+        "consumerAliases": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "group",
+              "clientId",
+              "service"
+            ],
+            "properties": {
+              "group": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "clientId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "service": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            }
+          }
+        }
+      },
+      "dependencies": {
+        "usernameSecret": [
+          "passwordSecret"
+        ],
+        "passwordSecret": [
+          "usernameSecret"
+        ],
+        "clientCertificatesSecret": [
+          "clientKeySecret"
+        ],
+        "clientKeySecret": [
+          "clientCertificatesSecret"
+        ],
+        "kerberosKeytabSecret": [
+          "kerberosPrincipal"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "enum": [
+                  "SASL_SSL",
+                  "SASL_PLAINTEXT"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "mechanism"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "mechanism"
+                  ]
+                },
+                {
+                  "required": [
+                    "usernameSecret"
+                  ]
+                },
+                {
+                  "required": [
+                    "passwordSecret"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "enum": [
+                  "SSL",
+                  "SASL_SSL"
+                ]
+              }
+            }
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "trustCertificatesSecret"
+                  ]
+                },
+                {
+                  "required": [
+                    "clientCertificatesSecret"
+                  ]
+                },
+                {
+                  "required": [
+                    "clientKeySecret"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "mechanism"
+            ],
+            "properties": {
+              "mechanism": {
+                "enum": [
+                  "GSSAPI"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "kerberosKeytabSecret",
+              "kerberosPrincipal"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "usernameSecret"
+                  ]
+                },
+                {
+                  "required": [
+                    "passwordSecret"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "kerberosKeytabSecret"
+                  ]
+                },
+                {
+                  "required": [
+                    "kerberosPrincipal"
+                  ]
+                },
+                {
+                  "required": [
+                    "kerberosService"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "mechanism"
+            ],
+            "properties": {
+              "mechanism": {
+                "enum": [
+                  "PLAIN",
+                  "SCRAM-SHA-256",
+                  "SCRAM-SHA-512"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "usernameSecret",
+              "passwordSecret"
+            ]
+          }
+        }
+      ]
+    },
+    "schemaRegistryCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "environment",
+        "url",
+        "kafkaSource"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "environment": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https?://[^@?#\\s]+$"
+        },
+        "usernameSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "passwordSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "tokenSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "kafkaSource": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "strategy": {
+          "enum": [
+            "EXPLICIT",
+            "TOPIC_NAME"
+          ]
+        },
+        "subjectPrefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "bindings": {
+          "type": "array",
+          "maxItems": 300,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "subject",
+              "topic",
+              "part"
+            ],
+            "properties": {
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "topic": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "part": {
+                "enum": [
+                  "KEY",
+                  "VALUE"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "dependencies": {
+        "usernameSecret": [
+          "passwordSecret"
+        ],
+        "passwordSecret": [
+          "usernameSecret"
+        ]
+      },
+      "not": {
+        "required": [
+          "tokenSecret",
+          "usernameSecret"
+        ]
+      }
+    },
+    "kafkaConnectCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "environment",
+        "url",
+        "kafkaSource"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "environment": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https?://[^@?#\\s]+$"
+        },
+        "usernameSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "passwordSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "tokenSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "kafkaSource": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "clusterAliases": {
+          "type": "object",
+          "maxProperties": 100,
+          "additionalProperties": {
+            "$ref": "#/definitions/catalogId"
+          }
+        },
+        "relations": {
+          "type": "object",
+          "maxProperties": 100,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "dependencies": {
+        "usernameSecret": [
+          "passwordSecret"
+        ],
+        "passwordSecret": [
+          "usernameSecret"
+        ]
+      },
+      "not": {
+        "required": [
+          "tokenSecret",
+          "usernameSecret"
+        ]
+      }
+    },
+    "rabbitCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "environment",
+        "url",
+        "vhost",
+        "usernameSecret",
+        "passwordSecret"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "environment": {
+          "$ref": "#/definitions/catalogId"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https?://[^@?#\\s]+$"
+        },
+        "usernameSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "passwordSecret": {
+          "$ref": "#/definitions/catalogSecret"
+        },
+        "vhost": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "brokerAddress": {
+          "type": "string",
+          "pattern": "^amqps?://[^@/?#\\s]+/?$"
+        }
+      },
+      "dependencies": {
+        "usernameSecret": [
+          "passwordSecret"
+        ],
+        "passwordSecret": [
+          "usernameSecret"
+        ]
+      }
+    },
+    "ibmMqCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "environment", "url", "queueManager", "usernameSecret", "passwordSecret"],
+      "properties": {
+        "id": { "$ref": "#/definitions/catalogId" },
+        "environment": { "$ref": "#/definitions/catalogId" },
+        "url": { "type": "string", "maxLength": 1024, "pattern": "^https://[^@?#\\s]+$" },
+        "queueManager": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_./%]{1,48}$",
+          "allOf": [{ "pattern": "[A-Za-z0-9_%]" }]
+        },
+        "usernameSecret": { "$ref": "#/definitions/catalogSecret" },
+        "passwordSecret": { "$ref": "#/definitions/catalogSecret" }
+      }
+    },
+    "kubernetesCluster": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "url", "tokenSecret", "stands"],
+      "properties": {
+        "id": { "$ref": "#/definitions/catalogId", "not": { "const": "default" } },
+        "url": { "type": "string", "pattern": "^https://[^@/?#\\s]+/?$" },
+        "tokenSecret": { "$ref": "#/definitions/catalogSecret" },
+        "caSecret": { "$ref": "#/definitions/catalogSecret" },
+        "stands": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/definitions/catalogId" },
+          "additionalProperties": {
+            "type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": { "$ref": "#/definitions/namespace" }
+          }
+        },
+        "extraNamespaces": { "type": "array", "maxItems": 24, "uniqueItems": true, "items": { "$ref": "#/definitions/namespace" } }
+      }
+    },
+    "apiDescriptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environment", "service"],
+      "anyOf": [{"required": ["asyncapi"]}, {"required": ["grpc"]}],
+      "properties": {
+        "environment": { "$ref": "#/definitions/catalogId" },
+        "service": { "$ref": "#/definitions/catalogId" },
+        "asyncapi": { "type": "string", "pattern": "^https?://[^@?#\\s]+$" },
+        "grpc": { "type": "string", "pattern": "^grpcs?://[^@/?#\\s]+:[0-9]{1,5}$" }
+      }
+    },
+    "catalogId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$" },
+    "catalogSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "key"],
+      "properties": {
+        "name": { "$ref": "#/definitions/name" },
+        "key": { "$ref": "#/definitions/key" }
+      }
+    },
+    "traceUrl": { "type": "string", "pattern": "^(https?://[^@?#\\s]+)?$" },
+    "urlOrEmpty": { "type": "string", "pattern": "^(https?://[^@\\s]+)?$" },
+    "words": { "type": "array", "items": { "type": "string", "pattern": "^[^,\\s]+$" } },
+    "pairs": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[^=,\\s]+$" },
+      "additionalProperties": { "type": "string", "pattern": "^[^=,\\s]+$" }
+    },
+    "stringMap": { "type": "object", "additionalProperties": { "type": "string" } },
+    "quantity": { "type": ["string", "number"] },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": { "$ref": "#/definitions/resourceList" },
+        "limits": { "$ref": "#/definitions/resourceList" }
+      }
+    },
+    "resourceList": {
+      "type": "object",
+      "required": ["cpu", "memory"],
+      "additionalProperties": { "$ref": "#/definitions/quantity" }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest"],
+      "properties": {
+        "repository": { "type": "string", "pattern": "^[a-z0-9]+([._/-][a-z0-9]+)*$" },
+        "digest": { "description": "Images come by digest only.", "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      }
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "replicas", "runAsUser", "runAsGroup", "resources", "spreadOverNodes"],
+      "properties": {
+        "image": { "$ref": "#/definitions/image" },
+        "replicas": { "type": "integer", "minimum": 1 },
+        "runAsUser": { "description": "Never root.", "type": "integer", "minimum": 1 },
+        "runAsGroup": { "type": "integer", "minimum": 1 },
+        "resources": { "$ref": "#/definitions/resources" },
+        "podLabels": { "$ref": "#/definitions/stringMap" },
+        "podAnnotations": { "$ref": "#/definitions/stringMap" },
+        "nodeSelector": { "$ref": "#/definitions/stringMap" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" },
+        "spreadOverNodes": { "enum": ["ScheduleAnyway", "DoNotSchedule"] },
+        "extraEnv": true,
+        "nativeImage": true,
+        "resolver": true
+      }
+    },
+    "envVar": {
+      "description": "A variable that holds a secret takes it from a Secret: valueFrom.secretKeyRef, never value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "value": { "type": "string" },
+        "valueFrom": { "type": "object" }
+      },
+      "oneOf": [{ "required": ["value"] }, { "required": ["valueFrom"] }],
+      "if": { "properties": { "name": { "pattern": "(PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY$|^KEY$|APIKEY|password|secret|token)" } } },
+      "then": {
+        "not": { "required": ["value"] },
+        "properties": { "valueFrom": { "required": ["secretKeyRef"] } }
+      }
+    }
+  }
+}

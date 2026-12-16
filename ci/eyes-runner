@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Eyes scanner worker. Only operator-configured origins are contacted. Python 3.11+, POSIX."""
+import argparse
+import concurrent.futures as futures
+import contextlib
+import errno
+import fcntl
+import shutil
+import stat
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib import error, parse, request
+import uuid
+
+MIB = 1024 * 1024
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+REPO = re.compile(r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*")
+ACCEPT = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+
+class Failure(Exception):
+    pass
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def origin(value):
+    u = parse.urlsplit(value)
+    if (not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment
+            or not (u.scheme == "https" or (u.scheme == "http" and u.hostname == "127.0.0.1"))):
+        raise Failure("SOURCE")
+    return value.rstrip("/")
+
+
+def open_url(url, auth="", body=None, accept="application/json", timeout=40):
+    headers = {"Accept": accept}
+    if auth:
+        headers["Authorization"] = auth
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    # Do not send credentials through redirects or implicitly selected proxies.
+    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+    return opener.open(request.Request(url, headers=headers, data=body), timeout=timeout)
+
+
+def copy_checked(src, dst, size_limit, digest=None):
+    h = hashlib.sha256()
+    size = 0
+    while chunk := src.read(MIB):
+        size += len(chunk)
+        if size > size_limit:
+            raise Failure("INVALID")
+        h.update(chunk)
+        dst.write(chunk)
+    if digest and "sha256:" + h.hexdigest() != digest:
+        raise Failure("INVALID")
+
+
+class LimitedReader:
+    def __init__(self, stream, budget):
+        self.stream, self.remaining = stream, budget
+
+    def read(self, size):
+        data = self.stream.read(min(size, self.remaining + 1))
+        self.remaining -= len(data)
+        if self.remaining < 0:
+            raise Failure("INVALID")
+        return data
+
+
+def read_layer(blob, target, output, cap):
+    """Read only the configured regular file. Never extract archive paths or execute image code."""
+    with blob.open("rb") as src:
+        magic = src.read(4)
+        src.seek(0)
+        if magic == b"\x28\xb5\x2f\xfd":
+            raise Failure("UNSUPPORTED")
+        stream = gzip.GzipFile(fileobj=src) if magic[:2] == b"\x1f\x8b" else src
+        wanted = PurePosixPath(target)
+        if not wanted.parts or wanted.is_absolute() or ".." in wanted.parts:
+            raise Failure("SOURCE")
+        hidden = set()
+        for part in (wanted, *wanted.parents):
+            if part.name:
+                hidden.add(part.parent / (".wh." + part.name))
+                hidden.add(part.parent / ".wh..wh..opq")
+        found = masked = False
+        with tarfile.open(fileobj=LimitedReader(stream, cap * 4), mode="r|") as archive:
+            for index, item in enumerate(archive):
+                if index > 100000:
+                    raise Failure("INVALID")
+                path = PurePosixPath(item.name)
+                if path.is_absolute() or ".." in path.parts:
+                    raise Failure("INVALID")
+                if path in hidden:
+                    masked = True
+                if path in wanted.parents and not item.isdir():
+                    raise Failure("UNSUPPORTED")
+                if path == wanted:
+                    if found or not item.isreg() or item.issparse() or not 0 < item.size <= cap:
+                        raise Failure("INVALID")
+                    with archive.extractfile(item) as jar, output.open("xb") as dst:
+                        copy_checked(jar, dst, cap)
+                    found = True
+        if masked and not found:
+            raise Failure("MISSING")
+        return found
+
+
+def artifact(job, config, work):
+    digest = job["imageDigest"]
+    if not DIGEST.fullmatch(digest) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", job["service"]):
+        raise Failure("INVALID")
+    image = job["image"].split("@")[0]
+    registry, _, repo = image.partition("/")
+    repo = repo.split(":")[0]
+    src = config["registries"].get(registry)
+    if not src or not REPO.fullmatch(repo) or not any(repo == x or repo.startswith(x + "/") for x in src["repositories"]):
+        raise Failure("SOURCE")
+    cap = int(config.get("maxMiB", 512)) * MIB
+    auth = src.get("authorization", "")
+    out = work / "app.jar"
+    # Optional operator-maintained Artifactory layout. Fail closed on an inconsistent binding.
+    if "artifacts" in src:
+        base = origin(src["artifacts"]) + "/" + repo + "/" + digest[7:]
+        with open_url(base + "/artifact.json", auth) as response:
+            record = json.loads(response.read(65537))
+        if (record.get("imageDigest") != digest or record.get("service") != job["service"]
+                or not DIGEST.fullmatch(record.get("jarDigest", ""))):
+            raise Failure("INVALID")
+        with open_url(base + "/app.jar", auth) as response, out.open("xb") as dst:
+            copy_checked(response, dst, cap, record["jarDigest"])
+        return out
+    base = origin(src["url"]) + "/v2/" + repo
+    manifest = io.BytesIO()
+    with open_url(base + "/manifests/" + digest, auth, accept=ACCEPT) as response:
+        copy_checked(response, manifest, 4 * MIB, digest)
+    doc = json.loads(manifest.getvalue())
+    if doc.get("schemaVersion") != 2 or not doc.get("layers") or len(doc["layers"]) > 128:
+        raise Failure("UNSUPPORTED")
+    target = src.get("paths", {}).get(job["service"], src.get("jarPath", "app/service.jar"))
+    blob = work / "layer"
+    for layer in reversed(doc["layers"]):
+        sha = layer["digest"]
+        if not DIGEST.fullmatch(sha) or not 0 < layer["size"] <= cap or "urls" in layer:
+            raise Failure("INVALID")
+        with open_url(base + "/blobs/" + sha, auth, accept="application/octet-stream") as response, blob.open("xb") as dst:
+            copy_checked(response, dst, cap, sha)
+        if blob.stat().st_size != layer["size"]:
+            raise Failure("INVALID")
+        if read_layer(blob, target, out, cap):
+            blob.unlink()
+            return out
+        blob.unlink()
+    raise Failure("MISSING")
+
+
+def scan(job, config, work, lock=None):
+    jar = artifact(job, config, work)
+    reader = Path(config.get("reader", str(Path(__file__).resolve().with_name("eyes-reader-jvm")))).resolve()
+    result = work / "manifest.json"
+    env = {k: os.environ[k] for k in ("PATH", "JAVA_HOME") if k in os.environ}
+    env.update(HOME=str(work), TMPDIR=str(work), JAVA_OPTS=config.get("javaOpts", "-Xmx384m -XX:ActiveProcessorCount=2"))
+    subprocess.run([str(reader), "scan", "--jar", str(jar), "--service", job["service"], "--out", str(result)],
+                   env=env, cwd=work, check=True, pass_fds=() if lock is None else (lock,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    if result.stat().st_size > 4 * MIB or json.loads(result.read_bytes())["service"]["name"] != job["service"]:
+        raise Failure("INVALID")
+
+
+def scan_child():
+    payload = json.load(sys.stdin)
+    try:
+        scan(payload["job"], payload["config"], Path.cwd(), payload.get("lock"))
+    except Failure as err:
+        return str(err)
+    except error.HTTPError as err:
+        return {401:"DENIED", 403:"DENIED", 404:"MISSING", 429:"RATE_LIMIT"}.get(err.code, "NETWORK")
+    except (ValueError, KeyError, TypeError, tarfile.TarError, gzip.BadGzipFile, EOFError):
+        return "INVALID"
+    except (FileNotFoundError, PermissionError, subprocess.CalledProcessError):
+        return "SCANNER"
+    except (OSError, error.URLError):
+        return "NETWORK"
+    return "OK"
+
+
+MARKER = ".eyes-runner-v1"
+
+
+def remove_workspace(path, lock):
+    # SIGKILL can also interrupt cleanup. Keep the marker and the lock until
+    # every payload is gone, including when recovering a previous attempt.
+    for name in os.listdir(lock):
+        if name == MARKER:
+            continue
+        if stat.S_ISDIR(os.stat(name, dir_fd=lock, follow_symlinks=False).st_mode):
+            shutil.rmtree(name, dir_fd=lock)
+        else:
+            os.unlink(name, dir_fd=lock)
+    os.unlink(MARKER, dir_fd=lock)
+    if os.path.samestat(os.fstat(lock), path.lstat()):
+        path.rmdir()
+
+
+@contextlib.contextmanager
+def workspace(root):
+    # Publish the marker only after locking. Child processes retain this same open
+    # description if the parent is killed while downloading or scanning.
+    tmp = tempfile.mkdtemp(prefix="eyes-scan-", dir=root)
+    path = Path(tmp)
+    lock = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        (path / MARKER).write_text(path.name)
+        try:
+            yield tmp, lock
+        finally:
+            remove_workspace(path, lock)
+    finally:
+        os.close(lock)
+
+
+def recover_workspaces(root, strict=False):
+    # Never infer ownership from a prefix, a timestamp or a recycled PID.
+    if not root or not shutil.rmtree.avoids_symlink_attacks:
+        return
+    errors = 0
+    for path in Path(root).iterdir():
+        if not path.name.startswith("eyes-scan-"):
+            continue
+        try:
+            lock = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                meta = os.fstat(lock)
+                if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+                    continue
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                marker = os.open(MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lock)
+                with os.fdopen(marker, "rb") as file:
+                    if not stat.S_ISREG(os.fstat(marker).st_mode) or file.read(256) != os.fsencode(path.name):
+                        continue
+                if os.path.samestat(meta, path.lstat()):
+                    remove_workspace(path, lock)
+            finally:
+                os.close(lock)
+        except (FileNotFoundError, BlockingIOError, NotADirectoryError):
+            continue
+        except OSError as err:
+            if err.errno == errno.ELOOP:  # directory or marker is a symlink
+                continue
+            errors += 1
+            print("Eyes workspace cleanup skipped:", err.errno, file=sys.stderr)
+    return 1 if strict and errors else 0
+
+
+def default_work_dir():
+    # Keep recovery within a private directory even if TMPDIR is shared.
+    path = Path(tempfile.gettempdir()) / f"eyes-runner-{os.geteuid()}"
+    path.mkdir(mode=0o700, exist_ok=True)
+    meta = path.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+        raise PermissionError("Set workDir to a private directory owned by the runner")
+    return str(path)
+
+
+class Runner:
+    def __init__(self, args):
+        creds = Path(os.getenv("CREDENTIALS_DIRECTORY", "/etc/eyes"))
+        self.config = json.loads(Path(os.getenv("EYES_SOURCE_CREDENTIALS", creds / "sources")).read_text())
+        if not self.config.get("workDir"):
+            self.config["workDir"] = default_work_dir()
+        self.auth = "Bearer " + (os.getenv("EYES_RUNNER_TOKEN") or (creds / "runner-token").read_text().strip())
+        self.base = origin(os.environ["EYES_PLATFORM_URL"]) + "/api/platform/scans/worker/"
+        self.vm = args.mode == "listen"
+        self.once = args.once
+        self.parallel = args.parallel
+        self.identity = dict(dispatch=args.dispatch_id or "", owner=str(uuid.uuid4()))
+        self.stop = False
+
+    def post(self, action, body=b"", **query):
+        with open_url(self.base + action + "?" + parse.urlencode(query), self.auth, body) as response:
+            raw = response.read(16384)
+            return json.loads(raw) if raw else {}
+
+    def process(self, job):
+        lease = job["lease"]
+        deadline = time.monotonic() + int(job["timeoutSeconds"])
+        with workspace(self.config.get("workDir")) as (tmp, lock):
+            # Separate process group: one hard deadline for download, unpacking and the scanner.
+            proc = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "_task"], cwd=tmp, pass_fds=(lock,),
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
+                                    env={k: os.environ[k] for k in ("PATH", "JAVA_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR")
+                                         if k in os.environ})
+            payload = json.dumps({"job":job, "config":self.config, "lock":lock}).encode()
+            result = "TIMEOUT"
+            try:
+                while (remaining := deadline-time.monotonic()) > 0:
+                    try:
+                        answer, _ = proc.communicate(payload, timeout=min(15, remaining))
+                        result = answer.decode().strip() if proc.returncode == 0 else "SCANNER"
+                        break
+                    except subprocess.TimeoutExpired:
+                        payload = None
+                        if time.monotonic() < deadline:
+                            self.post("renew", lease=lease)
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+            if result != "OK":
+                self.post("fail", lease=lease, reason=result)
+            else:
+                try:
+                    self.post("complete", (Path(tmp)/"manifest.json").read_bytes(), lease=lease)
+                except error.HTTPError as err:
+                    if err.code not in (400, 413, 422):
+                        raise
+                    self.post("fail", lease=lease, reason="INVALID")
+                    result = "INVALID"
+            print(job["service"], job["imageDigest"][:19], result, flush=True)
+
+    def drain(self, pool):
+        active = set()
+        next_cleanup = 0
+        while not self.stop:
+            if time.monotonic() >= next_cleanup:
+                recover_workspaces(self.config.get("workDir"))
+                next_cleanup = time.monotonic() + 60
+            if len(active) < self.parallel:
+                response = self.post("claim", executor="VM" if self.vm else "JENKINS", **self.identity,
+                                     waitSeconds=20 if self.vm and not self.once and not active else 0)
+                if job := response.get("task"):
+                    active.add(pool.submit(self.process, job))
+                    continue
+                if not active:
+                    if self.vm and not self.once:
+                        continue
+                    if not self.vm:
+                        self.post("drained", **self.identity)
+                    return
+            done, active = futures.wait(active, return_when=futures.FIRST_COMPLETED)
+            for task in done:
+                try:
+                    task.result()
+                except error.HTTPError as err:
+                    if err.code != 409:
+                        raise
+                    print("Lease superseded, discarded stale attempt", file=sys.stderr)
+        futures.wait(active)
+
+    def run(self):
+        def stop(*_):
+            self.stop = True
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        while not self.stop:
+            try:
+                with futures.ThreadPoolExecutor(max_workers=self.parallel) as pool:
+                    self.drain(pool)
+                return 0
+            except (OSError, ValueError, error.URLError) as err:
+                print("Eyes connection failed", getattr(err, "code", type(err).__name__), file=sys.stderr)
+                if not self.vm or self.once:
+                    return 1
+                time.sleep(10)
+        return 0
+
+
+def cleanup_only(root):
+    # This command can run from a boot timer while the registry and Eyes are
+    # unavailable. It never needs a runner token or a connection to Eyes.
+    path = Path(root)
+    if not path.is_absolute():
+        raise ValueError("work directory must be absolute")
+    meta = path.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+        raise PermissionError("expected private work directory owned by the runner")
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise RuntimeError("safe directory cleanup unavailable")
+    return recover_workspaces(path, strict=True)
+
+
+def main():
+    if sys.argv[1:] == ["_task"]:
+        print(scan_child())
+        return 0
+    parser = argparse.ArgumentParser()
+    if sys.argv[1:2] == ["cleanup"]:
+        parser.add_argument("--work-dir", required=True, help="absolute private scan directory (0700)")
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            return cleanup_only(args.work_dir)
+        except (OSError, RuntimeError, ValueError) as err:
+            print("Eyes cleanup failed:", err, file=sys.stderr)
+            return 1
+    parser.epilog = "Offline recovery: eyes-runner cleanup --work-dir /var/lib/eyes-runner"
+    parser.add_argument("mode", choices=["listen", "drain"])
+    parser.add_argument("--dispatch-id")
+    parser.add_argument("--once", action="store_true", help="VM smoke test, drain available tasks then exit")
+    parser.add_argument("--parallel", type=int, choices=[1,2,4], default=4, help="local ceiling; Eyes defaults to 2")
+    args = parser.parse_args()
+    if args.mode == "drain" and not args.dispatch_id:
+        parser.error("drain requires --dispatch-id from Eyes")
+    os.umask(0o077)
+    return Runner(args).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

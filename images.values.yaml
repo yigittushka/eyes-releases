@@ -1,0 +1,10 @@
+# Pinned OCI manifest digests for Eyes 0.2.2 (linux/amd64, closed native build).
+# Pass last to Helm: helm upgrade --install eyes ./deploy/helm/eyes -n eyes -f eyes-site.yaml -f images.values.yaml --wait
+platform:
+  nativeImage: true
+  image:
+    digest: "sha256:fb14d16b97baee00ccaa5ba1dcf0e7a3d5747f5cd9e5546781f241cb95a3a93d"
+
+console:
+  image:
+    digest: "sha256:e631aa21f4aebe0249ba4d9a57df1b24e1afc774da9f8bb93c5888563a4de804"

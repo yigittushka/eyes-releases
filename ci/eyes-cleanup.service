@@ -1,0 +1,16 @@
+[Unit]
+Description=Clean abandoned Eyes scan workspaces
+RequiresMountsFor=/var/lib/eyes-runner
+
+[Service]
+Type=oneshot
+User=eyes-runner
+Group=eyes-runner
+ExecStart=/opt/eyes/bin/eyes-runner cleanup --work-dir /var/lib/eyes-runner
+ReadWritePaths=/var/lib/eyes-runner
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+UMask=0077

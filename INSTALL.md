@@ -1,0 +1,560 @@
+# Установка и запуск Eyes
+
+Руководство для инженеров эксплуатации и ИБ: что входит в поставку, что подготовить до начала установки, как развернуть платформу в закрытом контуре без доступа в интернет и как проверить готовность.
+
+> **Интерактивный конфигуратор:** откройте локальный [INSTALL.html](INSTALL.html) в браузере (офлайн, без внешних запросов) — он проведёт по чеклисту пререквизитов, соберёт валидный `eyes-site.yaml` под ваш контур и подставит адреса во все команды. Полный справочник параметров чарта — в [HELM-VALUES.md](HELM-VALUES.md).
+
+Сверьте версию и ревизию в `release-native.json` распакованного архива. Для автоматического сбора нужны `readers/eyes-runner`, `manifest-scanning.md` и экран «Автосканирование» в консоли этой поставки. Если этих компонентов в вашей поставке нет, используйте прямую публикацию из CI/CD (§ 6) или запросите комплект с автоматическим сбором. Номер версии сам по себе не подтверждает наличие этой функции.
+
+### Когда выбрать способ сбора манифестов
+
+**До деплоя** откройте [INSTALL.html](INSTALL.html) и выберите исполнителей в блоке «Где собирать манифесты JVM». Выбор определяет необходимые сетевые доступы и секреты. Можно пропустить этот этап и вернуться к нему после установки. По умолчанию оба сценария выключены.
+
+**После входа** откройте **Подключения → Источники → Автосканирование → Настроить**. Загрузите `eyes-scan-plan.json` из мастера или выберите значения вручную. Проверьте их и нажмите «Сохранить». Только тогда Eyes начнёт выдавать задания. Выбор действует на всю установку, прогресс отслеживается отдельно для каждого стенда. Переустановка для смены исполнителя не требуется.
+
+| Режим | На стендах без манифеста | После публикации образа | Что подготовить |
+|---|---|---|---|
+| Всё на VM | Linux / VM | Linux / VM | Одна служба на VM и уведомление от реестра. Jenkins не требуется |
+| Всё в Jenkins | Jenkins | Jenkins | Одна параметризованная джоба без расписания и уведомление после push |
+| Смешанный | Linux / VM | Jenkins | Служба закрывает пропуски, Jenkins обрабатывает новые образы |
+| Обратный смешанный | Jenkins | Linux / VM | Jenkins закрывает пропуски, служба обрабатывает новые образы |
+| Только при выкладке | Linux / VM или Jenkins | Выключено | Чтение Kubernetes. Уведомление от реестра не требуется |
+| Только до выкладки | Выключено | Linux / VM или Jenkins | При пропуске события потребуется его повторная отправка |
+
+```text
+1. Kubernetes API → Eyes                 2. Реестр или CI → Eyes
+   Активные Pod и их imageID                Событие после push с digest
+                   └──────────────┬───────────────┘
+3. Eyes сверяет сервис и digest с каталогом манифестов
+   ├─ Есть точное совпадение → повторное сканирование не нужно
+   └─ Нет → одно задание на сервис и digest для всех стендов
+4. Исполнитель определяется выбранным сценарием
+   ├─ Linux / VM → eyes-runner listen ждёт работу по исходящему HTTPS
+   └─ Jenkins ← Eyes вызывает джобу → eyes-runner drain забирает очередь
+5. Раннер → реестр или Artifactory → JAR → eyes-reader-jvm → каталог Eyes
+6. Kubernetes подтвердил версию → обновляются карта и прогресс стенда
+```
+
+Сканирование рассчитано на готовый JVM JAR и digest конкретной платформы. Для других стеков доступна прямая публикация поддерживаемыми сканерами. [Полная инструкция с примерами настройки раннера и уведомлений](manifest-scanning.md).
+
+### С чего начать (выберите сценарий)
+
+1. **Быстрый пилот на одной ВМ (5 минут, без Kubernetes):** перейдите сразу к [Разделу 5 (Docker Compose)](#5-вариант-для-быстрого-пилота-docker-compose) или откройте вкладку **Docker Compose** в [INSTALL.html](INSTALL.html).
+2. **Штатная установка в Kubernetes (Helm / Argo CD):** проверьте [Раздел 3 (Пререквизиты)](#3-пререквизиты-подготовить-до-начала-деплоя) и выполните [Раздел 4 (Установка в Kubernetes)](#4-установка-в-kubernetes--helm-закрытый-контур) (готовый `eyes-site.yaml` можно скачать из [INSTALL.html](INSTALL.html)).
+3. **После первого входа (источники, сканирование, лицензия и SSO):** следуйте [Разделу 6](#6-первые-шаги-после-открытия-консоли).
+
+---
+
+## 1. Состав поставки и варианты доставки в контур
+
+Поставка поддерживает два способа доставки артефактов в контур:
+
+1. **Через корпоративное зеркало OCI-реестра (AppSec → внутренний реестр/Artifactory, без архива `.tar.gz`):**
+   - Три закрытых non-root образа (`eyes-platform:0.2.2`, `eyes-console:0.2.2`, `eyes-scanner:0.2.2`) проходят штатное ИБ-сканирование и зеркалируются во внутренний реестр организации.
+   - Текстовые манифесты развёртывания (Helm-чарт `deploy/helm/eyes`, `values-quickstart.yaml`, `compose.yaml`, `INSTALL.html`) берутся напрямую из внутреннего Git-репозитория деплоя; файл `images.values.yaml` формируется из фактических дайджестов в зеркале одной командой (Шаг 1 в § 4). Загружать `.tar.gz` в raw-репозиторий и распаковывать бинарники на ВМ не требуется.
+2. **Офлайн-комплект единым архивом `eyes-0.2.2-amd64.tar.gz` (изолированный контур без зеркала реестра):**
+   - Архив распаковывается на бастионе, сверяется по `SHA256SUMS`, образы переносятся во внутренний реестр через `skopeo copy --preserve-digests` (или загружаются на пилотную ВМ через `docker load -i`).
+
+| Артефакт (в зеркале / в архиве) | Назначение | Куда передаётся |
+|---|---|---|
+| `eyes-platform:0.2.2` / `platform-native.oci.tar` | Закрытый нативный OCI-образ бэкенда (`linux/amd64`, distroless, non-root UID `10001`, встроенные адаптеры PostgreSQL/Oracle/MySQL/SQL Server/ClickHouse/MongoDB) | Внутренний OCI-реестр |
+| `eyes-console:0.2.2` / `console.oci.tar` | OCI-образ веб-консоли (`linux/amd64`, Nginx unprivileged, UID `101`, встроенная офлайн-справка `/docs.html`) | Внутренний OCI-реестр |
+| `eyes-scanner:0.2.2` / `scanner.oci.tar` | Закрытый distroless OCI-образ сканеров и воркера (`linux/amd64`, UID `10001`, без shell: `eyes-runner`, роутер `eyes-scanner`, `eyes-reader-job.py`, движки `jvm`, `go`, `dotnet`, `python`, автоподхват CA из `/etc/eyes/ca`) | Внутренний OCI-реестр (для воркера в K8s/Docker и шагов CI) |
+| `readers/` *(в архиве `.tar.gz`)* | Автономные файлы для запуска без контейнеров: `readers/eyes-scanner`, нативные ELF `eyes-reader-jvm`, `eyes-reader-go`, `eyes-reader-dotnet`, `eyes-reader-python.pyz` (Python 3.9+), офлайн-бандл `eyes-reader-typescript.tar.gz` (Node 22+) и `readers/ci/` | Опционально: bare-metal ВМ / CI-агенты без Docker (и Node 22+ для TypeScript) |
+| `deploy/helm/eyes` / `eyes-0.2.2.tgz` | Helm-чарт (Kubernetes 1.30+, проверяет все ключи через `values.schema.json`) | Рабочее место `helm` / OCI-реестр / Argo CD |
+| `images.values.yaml` | Зафиксированные `sha256`-дайджесты образов и `platform.nativeImage: true` | Передаётся в `helm` последним `-f` |
+| `values-quickstart.yaml` | Минимальный шаблон конфигурации (`eyes-site.yaml`) | База для вашего `eyes-site.yaml` |
+| `compose.yaml` | Быстрый запуск пилота на одном хосте (Docker Compose + встроенная PostgreSQL) | Пилотная ВМ / локальная проверка |
+| `readers/eyes-runner`, `readers/ci/eyes-runner.service`, `readers/ci/eyes-cleanup.service`, `readers/ci/eyes-cleanup.timer`, `readers/ci/Jenkinsfile.scan` | Раннер и шаблоны systemd / Jenkins при установке без контейнера `eyes-scanner` | Bare-metal Linux / VM или Jenkins |
+| `manifest-scanning.md` | Настройка источников, событий после push и восстановления | Администратор и владелец реестра |
+| `INSTALL.md` / `INSTALL.html` / `HELM-VALUES.md` | Инструкция, офлайн-конфигуратор и полный справочник параметров чарта | Эксплуатация и ИБ |
+| `release-native.json` / `SHA256SUMS` | Манифест сборки и контрольные суммы всех файлов комплекта | Верификация целостности до установки |
+| `license.key` *(передаётся отдельно рядом с архивом)* | Подписанный ключ Ultra *(без ключа платформа работает в Community)* | Kubernetes Secret `eyes-license` или UI |
+
+*(В стандартной JVM-поставке образы и `images.values.yaml` лежат в подкаталоге `images/`.)*
+
+---
+
+## 2. Архитектура, порты и профиль безопасности
+
+```text
+Браузер сотрудника ──HTTPS──▶ Ingress (TLS)
+                                 │ :8080
+                                 ▼
+                         eyes-console (DMZ, Nginx, UID 101)
+                         • отдаёт SPA и офлайн /docs.html
+                         • проксирует /platform/* ──▶ eyes-platform
+                         • блокирует /platform/actuator/* (404)
+                                 │ :8080 (ClusterIP)
+                                 ▼
+                         eyes-platform (VLAN, Native, UID 10001)
+                         ├──▶ PostgreSQL платформы (:5432, read/write, Flyway)
+                         └──▶ Источники (только read-only: K8s API, Config Server,
+                              БД сервисов, Kafka, Redis, S3, трассы, IdP/OIDC)
+```
+
+### Факты для согласования с ИБ
+
+- **Pod Security Standards: `Restricted`** — `runAsNonRoot: true`, `UID/GID 10001` (`platform`) и `101` (`console`), `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `privileged: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`.
+- **Distroless / закрытая сборка:** в `platform-native.oci.tar` нет оболочки (`sh`), JDK, `.class`/`.jar`, исходников, `/v3/api-docs` и lab-эндпоинтов.
+- **Ноль исходящих запросов в интернет:** все ассеты и справка `/docs.html` встроены в `console.oci.tar`, лицензия проверяется локальной подписью Ed25519 без «звонков домой».
+- **Минимальные права в Kubernetes:** у `eyes-console` всегда `automountServiceAccountToken: false`. У `eyes-platform` при `kubernetes.enabled: true` создаются `Role`/`RoleBinding` с `get`/`list` в перечисленных namespace и опциональным `watch` при `kubernetes.changeWatch: true` — **без прав на `Secret` и без записи**.
+- **Секреты не пишутся в `values.yaml`:** `values.schema.json` отклоняет пароли и ключи в явном виде — только ссылки на существующие Kubernetes `Secret` (Vault Agent, External Secrets или `kubectl`).
+- **Отказоустойчивость по умолчанию:** 2 реплики каждого компонента, `PodDisruptionBudget` (`maxUnavailable: 1`), `RollingUpdate` (`maxUnavailable: 0`), `topologySpreadConstraints`.
+
+### Оптимальные ресурсы и сайзинг по масштабу контура
+
+Значения **Стандарт** уже заданы по умолчанию в Helm-чарте (`values.yaml`) и покрывают типовой банковский контур (~100–120 микросервисов на 10–15 стендах без риска `OOMKilled`).
+
+| Профиль контура | `eyes-platform` (Native, на 1 реплику) | `eyes-platform` *(если JVM-сборка)* | `eyes-console` (на 1 реплику) | PostgreSQL 15+ платформы *(внешняя)* | Пул БД (`database.maxPoolSize`) |
+|---|---|---|---|---|---|
+| **Пилот / малый** *(до 30 сервисов, 1–3 стенда)* | `1–2` репл. · CPU `250m` / `1` · RAM `512Mi` / `1Gi` | CPU `500m` / `2` · RAM `1Gi` / `2Gi` | `1–2` репл. · CPU `50m` / `200m` · RAM `64Mi` / `128Mi` | `1 vCPU`, `2 GiB` RAM, SSD от `20 GiB` | `10` *(≥ 35 `max_connections`)* |
+| **Стандарт (дефолт чарта)** *(до 120 сервисов, 10–15 стендов)* | `2` репл. · CPU `500m` / `2` · RAM `1Gi` / `2Gi` | CPU `500m` / `2` · RAM `1.5Gi` / `3Gi` | `2` репл. · CPU `50m` / `500m` · RAM `64Mi` / `256Mi` | `2 vCPU`, `4 GiB` RAM, SSD/NVMe от `50 GiB` | `10` *(≥ 45 `max_connections`)* |
+| **Крупный контур** *(120–350+ сервисов, 15–30 стендов, трассы + CI)* | `2–3` репл. · CPU `1` / `4` · RAM `2Gi` / `4Gi` | CPU `1` / `4` · RAM `3Gi` / `6Gi` | `2` репл. · CPU `100m` / `500m` · RAM `128Mi` / `256Mi` | `4 vCPU`, `8 GiB` RAM, NVMe от `100 GiB` | `15` *(≥ 70 `max_connections`)* |
+
+- **Почему важны именно эти лимиты RAM:**
+  - В `eyes-platform` нативный бинарник выделяет до 70% лимита контейнера под управляемую кучу (`-XX:MaximumHeapSizePercent=70`, а в JVM-режиме чарт выставляет `-XX:MaxRAMPercentage=70.0`), оставляя ~30% под сетевые буферы, TLS и потоки фонового чтения (`concurrency: 4`, ответы Kubernetes API до `16 MiB`). Не опускайте `platform.resources.limits.memory` ниже `1Gi` на нативном образе и ниже `2Gi` на JVM.
+  - В `eyes-console` (`readOnlyRootFilesystem: true`) под временные файлы и прокси-буферы Nginx монтируются `emptyDir` в памяти (`medium: Memory`, суммарно до `65 MiB`: `/var/cache/nginx` `32Mi` + `/tmp` `32Mi` + `/etc/nginx/conf.d` `1Mi`). Kubernetes учитывает `tmpfs` в лимите памяти пода, поэтому `limits.memory: 256Mi` исключает `OOMKilled` при проксировании больших снимков карты.
+  - Внешняя **PostgreSQL платформы** должна принимать не менее `replicas × database.maxPoolSize + 20` соединений (при 2 репликах и `maxPoolSize: 10` достаточно стандартного `max_connections = 100`).
+
+---
+
+## 3. Пререквизиты (подготовить до начала деплоя)
+
+- [ ] **PostgreSQL 15+ для платформы Eyes** — отдельная пустая база и учётная запись с правами на создание таблиц/схем (Flyway выполняет миграции при старте). БД ваших сервисов подключаются позже в UI в режиме read-only.
+- [ ] **Внутренний OCI-реестр** и `imagePullSecrets` (если реестр требует авторизацию).
+- [ ] **Архитектура узлов:** сверьте `platforms` из `release-native.json` с выводом `kubectl get nodes -L kubernetes.io/arch`. Для этого комплекта нужны узлы `amd64`. В смешанном кластере укажите `kubernetes.io/arch: amd64` в обоих разделах `platform.nodeSelector` и `console.nodeSelector`.
+- [ ] **Инструменты на рабочей станции / бастионе:** `kubectl`, `helm` ≥ 3.12; один из `skopeo` ≥ 1.11 / `crane` / `docker` (для чтения дайджестов из зеркала или загрузки `.oci.tar`); `shasum` или `sha256sum` (при установке из архива `.tar.gz`).
+- [ ] **DNS-имя, IngressClass и TLS-сертификат** (Secret в namespace установки).
+- [ ] **Корпоративный корневой CA** в виде ConfigMap с `.pem`-ключами — обязателен, если PostgreSQL, Config Server, Kubernetes API, Keycloak или другие источники используют внутренний TLS.
+- [ ] **Сетевые адреса для `NetworkPolicy`:** в чарте `networkPolicy.enabled: true` по умолчанию. Заранее уточните CIDR и порт PostgreSQL платформы (для `networkPolicy.platformEgress`), namespace ingress-контроллера (для `networkPolicy.consoleFrom`) и, при сегментации VLAN/DMZ, нужные `nodeSelector` и Calico `podLabels`.
+- [ ] **Нестандартный DNS кластера *(проверить заранее)*:** по умолчанию `eyes-console` резолвит `eyes-platform` через `kube-dns.kube-system.svc.cluster.local` и суффикс `cluster.local`. Если в кластере другой DNS-сервис или домен — переопределите `clusterDomain`, `console.resolver` и `networkPolicy.dns` (см. [HELM-VALUES.md](HELM-VALUES.md)).
+
+### Сетевые доступы для выбранного исполнителя
+
+| Откуда → куда | Что разрешить | Когда |
+|---|---|---|
+| Eyes → Kubernetes API | HTTPS, чтение ресурсов нужных namespace. Для подписок дополнительно `watch` | Сверка работающих версий |
+| Linux / VM или агент Jenkins → Eyes | HTTPS до `/platform/api/platform/scans/worker/*` через консоль, отдельный ключ раннера | Выдача заданий и приём результатов |
+| Исполнитель → реестр или Artifactory | HTTPS, только чтение нужных репозиториев и слоёв | Скачивание JAR |
+| Отправитель событий → Eyes | HTTPS POST `/platform/api/platform/scans/builds` через консоль, Bearer-ключ уведомлений | Сканирование до выкладки |
+| Eyes → Jenkins | HTTPS POST `<URL джобы>/buildWithParameters`, учётная запись с правами чтения и запуска одной джобы | Если выбран Jenkins |
+
+На VM не нужен входящий порт. Раннеру не нужны Kubernetes, Docker daemon или база Eyes. Правила настраивает владелец сети, права в кластере — администратор Kubernetes, доступ к репозиториям — владелец реестра. При использовании Jenkins добавьте разрешённый адрес и порт в `networkPolicy.platformEgress`. Мастер не угадывает адреса вашей сети.
+
+### Таблица Kubernetes Secret / ConfigMap
+
+| Объект | Тип | Ключи | Когда нужен |
+|---|---|---|---|
+| `eyes-database` | `Secret` | `username`, `password` | **Обязателен до старта** (доступ к БД платформы) |
+| `eyes-admin` | `Secret` | `password` | **Обязателен до старта** (пароль первичного `admin`) |
+| `eyes-tls` | `Secret` (`tls`) | `tls.crt`, `tls.key` | **Обязателен**, если TLS терминируется на Ingress |
+| `eyes-registry` | `Secret` (`docker-registry`) | `.dockerconfigjson` | Если внутренний реестр закрыт авторизацией |
+| `corp-root-ca` | `ConfigMap` | `*.pem` | Если внутренние сервисы/БД/IdP используют внутренний CA |
+| `eyes-license` | `Secret` | `license.key` | Опционально: переносимый ключ Ultra до старта (либо ввести в UI) |
+| `eyes-scan` | `Secret` | `EYES_SCAN_EVENT_TOKEN` для событий и/или `EYES_SCAN_JENKINS_JOB`, `EYES_SCAN_JENKINS_USER`, `EYES_SCAN_JENKINS_TOKEN` для Jenkins | Мастер добавляет только выбранные ссылки в `platform.extraEnv`. Для VM без событий Secret не нужен |
+| `eyes-oidc` | `Secret` | `client-secret` | Опционально: при включении корпоративного SSO (Keycloak / OIDC) |
+
+---
+
+## 4. Установка в Kubernetes + Helm (закрытый контур)
+
+### Шаг 0. Подготовить рабочий каталог и переменные контура
+
+Задайте переменные контура (все команды шагов 1–5 используют их без ручного редактирования):
+
+- **Вариант А — образы уже отзеркалированы во внутренний OCI-реестр (без архива `.tar.gz`):**
+  Перейдите в каталог с Helm-чартом (например, корень внутреннего Git-репозитория деплоя с `deploy/helm/eyes` или каталог с `eyes-0.2.2.tgz`). В `REGISTRY` укажите путь в зеркале до репозиториев `eyes-platform` и `eyes-console` (например, `registry-mirror.example.test/eyes`):
+  ```bash
+  export REGISTRY="registry-mirror.example.test/eyes"
+  export NS="eyes"
+  export EYES_HOST="eyes.example.test"
+  export DB_SECRET="eyes-database"
+  export ADMIN_SECRET="eyes-admin"
+  export CHART_REF="./eyes-0.2.2.tgz"
+  [ -f "$CHART_REF" ] || export CHART_REF="./deploy/helm/eyes"
+  ```
+
+- **Вариант Б — установка из офлайн-архива `eyes-0.2.2-amd64.tar.gz`:**
+  ```bash
+  sha256sum -c eyes-0.2.2-amd64.tar.gz.sha256 2>/dev/null || shasum -a 256 -c eyes-0.2.2-amd64.tar.gz.sha256
+  tar -xzf eyes-0.2.2-amd64.tar.gz
+  cd eyes-0.2.2-amd64
+
+  export REGISTRY="registry.example.test/eyes"
+  export NS="eyes"
+  export EYES_HOST="eyes.example.test"
+  export DB_SECRET="eyes-database"
+  export ADMIN_SECRET="eyes-admin"
+  export CHART_REF="./eyes-0.2.2.tgz"
+  ```
+
+### Шаг 1. Подготовить образы и `images.values.yaml`
+
+> **Важно про дайджесты:** Helm-чарт тянет образы **строго по `@sha256:...`** из `images.values.yaml`, а не по тегу.
+
+- **Для Варианта А (образы уже в корпоративном зеркале `$REGISTRY`):** сформируйте `images.values.yaml` напрямую из фактических дайджестов в зеркале (подойдёт любой из установленных инструментов — `skopeo`, `crane` или `docker`):
+  ```bash
+  resolve_digest() {
+    ref="$1"
+    if command -v skopeo >/dev/null 2>&1; then
+      skopeo inspect --format '{{.Digest}}' "docker://${ref}"
+    elif command -v crane >/dev/null 2>&1; then
+      crane digest "${ref}"
+    else
+      docker pull "${ref}" >/dev/null
+      repo="${ref%:*}"
+      docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${ref}" \
+        | sed -n "s|^${repo}@||p" | head -n 1
+    fi
+  }
+  PLATFORM_DIGEST=$(resolve_digest "${REGISTRY}/eyes-platform:0.2.2")
+  CONSOLE_DIGEST=$(resolve_digest "${REGISTRY}/eyes-console:0.2.2")
+  cat > images.values.yaml <<EOF
+  platform:
+    nativeImage: true
+    image:
+      digest: "${PLATFORM_DIGEST:?}"
+  console:
+    image:
+      digest: "${CONSOLE_DIGEST:?}"
+  EOF
+  ```
+
+- **Для Варианта Б (из распакованного офлайн-архива):** проверьте `SHA256SUMS` и загрузите образы с сохранением дайджестов (готовый `images.values.yaml` уже лежит в архиве):
+  ```bash
+  sha256sum -c SHA256SUMS 2>/dev/null || shasum -a 256 -c SHA256SUMS
+
+  skopeo copy --preserve-digests oci-archive:platform-native.oci.tar \
+    "docker://${REGISTRY}/eyes-platform:0.2.2"
+  skopeo copy --preserve-digests oci-archive:console.oci.tar \
+    "docker://${REGISTRY}/eyes-console:0.2.2"
+  if [ -f scanner.oci.tar ]; then
+    skopeo copy --preserve-digests oci-archive:scanner.oci.tar \
+      "docker://${REGISTRY}/eyes-scanner:0.2.2"
+  fi
+  ```
+
+- [ ] Образы доступны в `$REGISTRY`, файл `images.values.yaml` содержит `sha256:...` и `nativeImage: true`.
+
+### Шаг 2. Создать обязательные Secret (и опциональные объекты контура)
+
+**Обязательный минимум до старта** (выполняется всегда):
+
+```bash
+kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+
+# 1. Доступ к персональной PostgreSQL платформы Eyes
+kubectl -n "$NS" create secret generic "$DB_SECRET" \
+  --from-literal=username='eyes' \
+  --from-literal=password='<пароль-бд-платформы>'
+
+# 2. Пароль первичного администратора (обязателен до настройки SSO)
+kubectl -n "$NS" create secret generic "$ADMIN_SECRET" \
+  --from-literal=password='<стойкий-пароль-админа>'
+```
+
+**Опционально** (выполняйте только те пункты, которые используются в вашем контуре):
+
+```bash
+# Если передан переносимый файл license.key (в текущем или родительском каталоге)
+# (ключ, привязанный к инсталляции, выпускается по ID после 1-го старта и вводится в UI):
+LICENSE_PATH=./license.key; [ -f "$LICENSE_PATH" ] || LICENSE_PATH=../license.key
+kubectl -n "$NS" create secret generic eyes-license \
+  --from-file=license.key="$LICENSE_PATH"
+
+# Если БД / Config Server / K8s / IdP подписаны внутренним корпоративным CA:
+kubectl -n "$NS" create configmap corp-root-ca \
+  --from-file=corp-ca.pem=/path/to/corp-root-ca.pem
+
+# Если сразу подключаете корпоративный SSO (Keycloak / OIDC):
+kubectl -n "$NS" create secret generic eyes-oidc \
+  --from-literal=client-secret='<секрет-oidc-клиента>'
+```
+
+- [ ] Обязательные Secret созданы (или доставлены через Vault Agent / External Secrets).
+
+Для режима «Всё на Linux / VM» передайте один случайный ключ отправителю событий и платформе через защищённое хранилище. Подготовьте файл без завершающего перевода строки. При использовании мастера выполните сгенерированную им команду создания `eyes-scan` один раз. Для ручной установки пример выглядит так.
+
+```bash
+kubectl -n "$NS" create secret generic eyes-scan \
+  --from-file=EYES_SCAN_EVENT_TOKEN=/secure/eyes/EYES_SCAN_EVENT_TOKEN
+```
+
+### Шаг 3. Подготовить `eyes-site.yaml`
+
+Для ручной установки с уведомлениями добавьте ссылку в существующий раздел `platform`. Не дублируйте этот раздел. Для Jenkins аналогично передайте три указанных выше переменных из `eyes-scan`. Поле `EYES_SCAN_JENKINS_JOB` содержит HTTPS-адрес джобы без `/buildWithParameters`.
+
+```yaml
+platform:
+  extraEnv:
+    - name: EYES_SCAN_EVENT_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: eyes-scan
+          key: EYES_SCAN_EVENT_TOKEN
+```
+
+Скопируйте [values-quickstart.yaml](values-quickstart.yaml) в `eyes-site.yaml` (или скачайте готовый файл из [INSTALL.html](INSTALL.html)) и заполните параметры контура:
+
+- `image.registry` (и `image.pullSecrets`, если нужен)
+- `database.url` (без пароля в URL!) и `database.secret`
+- `ingress.className`, `ingress.hosts`, `ingress.tls`
+- `networkPolicy.platformEgress` (CIDR и порт PostgreSQL платформы) и `networkPolicy.consoleFrom`
+- **При сегментации VLAN/DMZ и Calico:** задайте `platform.nodeSelector` / `console.nodeSelector` и `platform.podLabels`
+- **При внутреннем CA:** добавьте `trust: { configMap: corp-root-ca }` *(не отключайте `platform.nativeImage: true` — в нативном образе сертификаты монтируются напрямую в `/etc/eyes/ca` без `keytool`)*
+- **При подключении ключа через Secret:** добавьте `license: { secret: { name: eyes-license, key: license.key } }`
+- **При чтении локального кластера без ручного `kubeconfig`:**
+  ```yaml
+  kubernetes:
+    enabled: true
+    changeWatch: true  # опционально, требует watch
+    stands:
+      pilot: [apps-pilot]
+    calico: true
+  ```
+
+- [ ] `eyes-site.yaml` сохранён в каталоге комплекта.
+
+### Шаг 4. Согласовать RBAC с ИБ и установить чарт
+
+При подключении кластеров из UI переходите сразу к сухой проверке ниже. Следующая команда нужна только при `kubernetes.enabled: true` и `rbac.create: true`, когда есть namespace для чтения. Они должны существовать до установки. При включённых дополнительных правах Calico проверьте также ClusterRole и ClusterRoleBinding в выгрузке.
+
+```bash
+helm template eyes "$CHART_REF" -n "$NS" \
+  -f eyes-site.yaml -f images.values.yaml \
+  --show-only templates/rbac.yaml > eyes-rbac-for-sec.yaml
+```
+
+```bash
+# Сухая проверка схемы values.schema.json и манифестов
+helm template eyes "$CHART_REF" -n "$NS" \
+  -f eyes-site.yaml -f images.values.yaml > /dev/null
+
+# Установка (images.values.yaml последним — дайджесты и nativeImage: true всегда имеют приоритет)
+helm upgrade --install eyes "$CHART_REF" \
+  --namespace "$NS" --create-namespace \
+  -f eyes-site.yaml -f images.values.yaml --wait
+```
+
+- [ ] `helm upgrade --install` завершился без ошибок.
+
+### Шаг 5. Проверить готовность
+
+```bash
+kubectl -n "$NS" rollout status deploy/eyes-platform deploy/eyes-console
+
+# 1. API входа отвечает 200 (requireAuthentication: true)
+curl -fsS "https://${EYES_HOST}/platform/api/platform/auth/me"
+
+# 2. Встроенная офлайн-справка доступна (200)
+curl -fsSI "https://${EYES_HOST}/docs.html" | head -n 1
+
+# 3. Actuator закрыт снаружи (ожидается 404)
+curl -s -o /dev/null -w '%{http_code}\n' "https://${EYES_HOST}/platform/actuator/health"
+```
+
+- [ ] Оба Deployment готовы, `/auth/me` и `/docs.html` возвращают `200`, `/platform/actuator/health` возвращает `404`. Для первичного входа по паролю проверьте `signInAvailable: true` в ответе `/auth/me`, затем войдите в консоль и откройте «Подключения». Если вход выключен, сверьте `auth.localAdminEnabled`, `auth.requireAuthentication` и Secret администратора с `values-quickstart.yaml`.
+
+---
+
+## 5. Вариант для быстрого пилота (Docker Compose)
+
+До запуска экспортируйте из менеджера секретов переменные для выбранных сценариев из таблицы `eyes-scan`. Новый `compose.yaml` передаст их бэкенду. При работе на отдельной VM настройте доступный ей HTTPS-адрес Eyes. Для пилота на одной машине можно использовать `http://127.0.0.1:8090/platform`. Удалённые клиенты не могут использовать loopback другого хоста.
+
+Проверьте `docker compose version` и `docker compose up --help`. Нужны Compose с поддержкой `depends_on.restart`, `--wait` и `--wait-timeout`, а также `openssl` и `curl`. Если работаете на другом компьютере, откройте консоль через туннель к порту на хосте Docker. По умолчанию порт доступен только на этом хосте.
+
+На одной ВМ запустятся PostgreSQL, `eyes-platform` и `eyes-console`. Для этого шага Kubernetes не требуется.
+
+**Вариант А — образы доступны из корпоративного зеркала реестра (без архива `.tar.gz`):**
+Скопируйте `deploy/quickstart/compose.yaml` в рабочий каталог (в качестве `compose.yaml`) и задайте префикс зеркала:
+
+```bash
+PLATFORM_IMG="registry-mirror.example.test/eyes/eyes-platform:0.2.2"
+CONSOLE_IMG="registry-mirror.example.test/eyes/eyes-console:0.2.2"
+docker pull "$PLATFORM_IMG"
+docker pull "$CONSOLE_IMG"
+```
+
+**Вариант Б — установка из офлайн-архива `eyes-0.2.2-amd64.tar.gz`:**
+
+```bash
+sha256sum -c eyes-0.2.2-amd64.tar.gz.sha256 || shasum -a 256 -c eyes-0.2.2-amd64.tar.gz.sha256
+tar -xzf eyes-0.2.2-amd64.tar.gz
+cd eyes-0.2.2-amd64
+sha256sum -c SHA256SUMS || shasum -a 256 -c SHA256SUMS
+
+platform_load=$(docker load -i platform-native.oci.tar) && docker tag "${platform_load##* }" eyes-platform:0.2.2
+console_load=$(docker load -i console.oci.tar) && docker tag "${console_load##* }" eyes-console:0.2.2
+PLATFORM_IMG="eyes-platform:0.2.2"
+CONSOLE_IMG="eyes-console:0.2.2"
+```
+
+Для первого запуска сохраните `EYES_ADMIN_PASSWORD` и `EYES_DB_PASSWORD` в файле `.env` рядом с `compose.yaml`. Команда ниже создаёт его с двумя случайными паролями и закрытыми правами. Если файл уже есть, используйте сохранённые значения. Docker и приложение используют пароль БД при первом создании тома. Сохраните файл для следующих запусков.
+
+```bash
+(
+  set -eC
+  umask 077
+  admin_pw=$(openssl rand -hex 24)
+  db_pw=$(openssl rand -hex 24)
+  {
+    printf 'EYES_ADMIN_PASSWORD=%s\nEYES_DB_PASSWORD=%s\n' "$admin_pw" "$db_pw"
+    printf 'EYES_PLATFORM_IMAGE=%s\nEYES_CONSOLE_IMAGE=%s\n' "${PLATFORM_IMG:-eyes-platform:0.2.2}" "${CONSOLE_IMG:-eyes-console:0.2.2}"
+  } > .env
+)
+```
+
+Запустите из того же каталога. Если вы используете свой образ PostgreSQL, порт или адрес привязки, сохраните значения `EYES_POSTGRES_IMAGE`, `EYES_PORT` и `EYES_BIND` в том же файле. Для Ultra предварительно экспортируйте `LICENSE_KEY` из менеджера секретов.
+
+```bash
+docker compose --env-file .env -f compose.yaml up -d --wait --wait-timeout 180
+```
+
+В изолированном контуре без доступа к Docker Hub укажите в `EYES_POSTGRES_IMAGE` адрес образа PostgreSQL 15+ из корпоративного реестра (или предварительно загруженного `docker load`). По умолчанию консоль слушает только `127.0.0.1:8090` (для доступа с других хостов задайте `EYES_BIND=0.0.0.0`). Дождитесь ответа API и откройте [локальную консоль](http://127.0.0.1:8090). Имя для входа — `admin`, пароль хранится в `EYES_ADMIN_PASSWORD` в вашем `.env`. Пустой список подключений при первом входе ожидаем.
+
+```bash
+curl --retry 30 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8090/platform/api/platform/auth/me
+```
+
+При запуске с `--wait` Compose проверяет готовность платформы с её базой PostgreSQL и доступность API входа через консоль. Отдельный запрос `auth/me` показывает, разрешён ли вход. База при этом может быть недоступна.
+
+Для старого Compose без `--wait` запустите `docker compose --env-file .env -f compose.yaml up -d`. Проверьте, что в ответе `auth/me` поле `signInAvailable` равно `true`. Убедитесь, что внутренняя проверка готовности вернула `UP`. После обновления только платформы повторите обе проверки.
+
+```bash
+docker compose --env-file .env -f compose.yaml exec -T console \
+  wget -T 3 -qO- http://platform:8080/actuator/health/readiness
+```
+
+Если PostgreSQL недоступна, проверка готовности может завершиться по тайм-ауту. После восстановления БД платформа снова принимает запросы без перезапуска. Отказ подключённого источника стенда проверяйте в разделе «Подключения».
+
+Если Compose просит `EYES_ADMIN_PASSWORD` или `EYES_DB_PASSWORD`, убедитесь, что рядом с `compose.yaml` лежит нужный `.env` с непустыми значениями. При повторном запуске используйте сохранённый пароль базы.
+
+Если время ожидания вышло или API продолжает возвращать 502, выполните `docker compose ps -a` и `docker compose logs --tail=80 platform postgres console`. Проверьте запуск PostgreSQL, пароль ранее созданной БД и доступность образов для архитектуры хоста.
+
+---
+
+## 6. Первые шаги после открытия консоли
+
+1. **Войти администратором** (`admin` + пароль из `eyes-admin` / `EYES_ADMIN_PASSWORD`).
+2. **Подключить источники данных** (**Подключения → Источники → Добавить подключение**):
+   - Для обнаружения запущенных версий подключите **Kubernetes** (адрес API и ServiceAccount-токен либо импорт `kubeconfig`). Выполните проверку, сохраните подключение и дождитесь первого успешного чтения. Убедитесь, что нужные namespace и сервисы появились на стенде. Для двух стендов в одном кластере укажите отдельное соответствие `стенд=namespace` на каждой строке. Для разных кластеров сохраните два подключения, у каждого свой адрес, CA, токен и соответствие. Адрес должен открываться из контейнера платформы. Для сверки выберите стенд в консоли и сравните имена и число готовых реплик с `kubectl -n <namespace> get deployments`. Состояние `WAITING` возможно до первого чтения; при ошибке посмотрите время последнего успешного чтения и сообщение источника.
+     У токена, выпущенного через `kubectl create token`, есть срок действия. Перед его окончанием выпустите новый токен для того же ServiceAccount, обновите учётные данные сохранённого подключения и проверьте время следующего успешного чтения. При 401 проверьте токен, при 403 — роль и её привязку в выбранном namespace.
+   - При необходимости добавьте **Config Server**, **БД сервисов** (PostgreSQL / Oracle / MySQL / SQL Server / ClickHouse / MongoDB / OpenSearch), **Kafka**, **Redis**, **S3/MinIO**. Пароли и CA шифруются AES-256-GCM в БД платформы (либо передаются ссылками `env:` / `file:`).
+   - **Автосканирование JVM.** Откройте «Автосканирование → Настроить». Нажмите «Загрузить план» и выберите `eyes-scan-plan.json` или заполните поля вручную. Загрузка меняет только два режима и общий лимит потоков в форме. Ключи, фильтры и параметры повторов сохраняются. До нажатия «Сохранить» режимы не применяются.
+   - **Прямая публикация из CI/CD** остаётся отдельным вариантом для тех, у кого сканер запускается в пайплайне (а также для не-JVM стеков: Go, .NET, Python, TypeScript). Для режима «Всё на Linux / VM» для JVM этот шаг можно пропустить.
+     1. **Где взять сканер:**
+        - **Через OCI-образ `<registry>/eyes-scanner:0.2.2`** *(рекомендуется при доставке через зеркало реестра — ничего ставить на агент не нужно; внутри `jvm`, `go`, `dotnet`, `python` и подхват CA из `/etc/eyes/ca`)*;
+        - **Либо из распакованного каталога `readers/`** в базовом образе CI-раннера / Nexus raw-репозитории (`eyes-reader-jvm`, `eyes-reader-go`, `eyes-reader-dotnet` статические; `eyes-reader-python.pyz` — Python 3.9+; `eyes-reader-typescript.tar.gz` — Node 22+ без `npm install`).
+     2. **Где взять токен:** откройте **Подключения → Источники → Манифесты из CI/CD**, выпустите Bearer-токен и сохраните его в секретах CI как `EYES_TOKEN`.
+     3. **Как вызывать в пайплайне:**
+        - **Контейнером `eyes-scanner:0.2.2` (JVM / Go / .NET / Python):**
+          ```bash
+          docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mode=1777 \
+            -v "$PWD:/work:ro" \
+            -v /path/to/corp-ca:/etc/eyes/ca:ro \
+            -e EYES_TOKEN="$EYES_TOKEN" \
+            registry-mirror.example.test/eyes/eyes-scanner:0.2.2 \
+            publish --input /work/<build/libs/app.jar|bin/Release/App.dll|.> \
+              --service <name> --version <ver> --platform https://<host>/platform --environment <stand>
+          ```
+          *(Для build-джобы JVM без привязки к стенду: замените `publish ...` на `publish-build --jar /work/build/libs/app.jar --platform https://<host>/platform --image <image> --digest sha256:...`.)*
+        - **Локальным бинарником из `readers/` (включая TypeScript на агенте с Node 22+):**
+          `EYES_TOKEN="$EYES_TOKEN" ./readers/eyes-scanner publish --input <app.jar|App.dll|.> --service <name> --version <ver> --platform https://<host>/platform --environment <stand>`
+        При интеграции напрямую с HTTP API укажите `dryRun=false` в запросе публикации. По умолчанию API выполняет проверку. В обоих случаях возможен HTTP 200. Перед публикацией в конкретный стенд сверьте digest артефакта с образом готового pod. При расхождении сохраните манифест как артефакт CI и пропустите запись в этот стенд. В поставке 0.2.2 позднее событие предыдущего релиза может вернуть в реестр стенда старую версию даже после отката приложения. После публикации и после отката проверьте имя, версию и digest в реестре Eyes. Если старое задание уже записало свой результат, повторно опубликуйте манифест действующей сборки и проверьте его чтением из того же стенда.
+        Для TypeScript запускайте сканер в рабочем каталоге сборки, где установлены зависимости сервиса по его lock-файлу. Комплект содержит зависимости самого сканера. Если в результате `uses: []`, проверьте наличие зависимостей проекта и повторите чтение до публикации.
+        *(Готовые обёртки для Jenkins / GitLab CI лежат в `readers/ci/eyes-reader-job.py` и `readers/ci/eyes-reader.gitlab.yml`; примеры — в консоли на вкладке **Слои и доступы**.)*
+   - **Трассы (Jaeger / Tempo / Elastic APM)** и метрики **Istio** включаются в `eyes-site.yaml` (блоки `traces.*` и `traffic.*` в [HELM-VALUES.md](HELM-VALUES.md)).
+   - **RabbitMQ** публикует метаданные через Management API. Задайте `RABBITMQ_CATALOGS` в окружении платформы для конкретного стенда и vhost. Если оба стенда читают один vhost с одинаковыми правами, они увидят общий список очередей. Для проверки доставки проведите сообщение с известным ID от производителя к потребителю.
+3. **Проверить / активировать лицензию Ultra** (**Настройки → Лицензия**):
+   - Без ключа работает редакция **Community** (до 10 уникальных сервисов, до 2 стендов; один и тот же сервис на нескольких стендах учитывается как 1 уникальный сервис).
+   - Для выпуска ключа, привязанного к инсталляции, скопируйте `ID инсталляции` и вставьте полученный `license.key` в UI или смонтируйте через `license.secret`.
+   - **Приоритет источников ключа:** БД (введён в UI) → `LICENSE_KEY` → Helm Secret (`LICENSE_FILE`) → Community. Если ключ введён в UI, последующее обновление Helm Secret не перекроет его, пока ключ в UI не обновят или не удалят.
+4. **Подключить корпоративный SSO (Keycloak / OIDC — доступно в Ultra):**
+   - Подключается существующий корпоративный IdP заказчика (свой Keycloak Eyes не поднимает).
+   - Откройте **Настройки → Вход и SSO**, скопируйте `Callback URI`, `Post-logout URI` и `Backchannel Logout URL` в confidential OIDC-клиент (Standard flow + PKCE S256), заполните `auth.oidc` в `eyes-site.yaml` и примените `helm upgrade`. Для аварийного доступа оставьте `auth.localAdminEnabled: true`.
+
+---
+
+### Как подключить существующий Argo CD
+
+После создания стендов откройте «Подключения → Источники → Добавить подключение → Argo CD». Укажите адрес HTTPS, токен для чтения и при необходимости сертификат CA. Нажмите «Проверить черновик» и привяжите каждое назначение к своему стенду. Для Strimzi включите сверку KafkaConnector. Сохраните подключение и откройте «Карта → Сеть → Argo CD». Сверьте приложение, namespace и историю на каждом стенде. Подробности и диагностика приведены в [инструкции Argo CD](argocd-inventory.md).
+
+### Как проверить первые данные на двух стендах
+
+Пример для двух namespace в одном кластере. В поле соответствия стендов и namespace укажите две строки. Вместо примера подставьте имена своих стендов слева и реальные namespace справа.
+
+```text
+qa-east=pilot-blue
+qa-west=pilot-green
+```
+
+Если подключения раздельные, оставьте на каждом только относящуюся к нему строку. Для новых стендов не ограничивайте подключение существующим `default`. После сохранения соответствий Eyes добавит оба имени в список стендов. Пустой служебный `default` исчезнет. Если он указан явно или в него уже пришли данные, он останется. Для подключения БД и брокеров выберите соответствующий стенд. Проверьте, что сервис, присутствующий только в одном namespace, не попал в соседний.
+
+Сверьте исходные данные для каждого namespace. Для разных кластеров передайте свой `--context` каждой команде.
+
+```bash
+kubectl -n pilot-blue get deploy
+kubectl -n pilot-green get deploy
+kubectl -n pilot-blue get pods -o custom-columns='POD:.metadata.name,READY:.status.containerStatuses[*].ready,IMAGE_ID:.status.containerStatuses[*].imageID'
+kubectl -n pilot-green get pods -o custom-columns='POD:.metadata.name,READY:.status.containerStatuses[*].ready,IMAGE_ID:.status.containerStatuses[*].imageID'
+```
+
+1. Откройте **Карту** поочерёдно на каждом стенде. Сверьте одноимённый сервис с его Deployment по имени, образу и числу реплик. Во время выката проверьте также imageID работающих pod.
+2. Опубликуйте манифест реального артефакта на явно указанном стенде или дождитесь привязки по digest из каталога сборок. Убедитесь, что у сервиса появилась ожидаемая версия. При проверке кандидата в режиме dry-run текущая версия должна сохраниться.
+   Перед сравнением дождитесь первого успешного чтения настроек после публикации. Если карта пока не находит адрес БД, проверьте время чтения настроек и наличие нужной переменной в pod. Обновите карту после следующего чтения. Если адрес всё ещё отсутствует, сверьте имя переменной в манифесте и её значение в окружении. Для проверки трасс проведите операцию с известным ID и дождитесь передачи всех её частей в хранилище. Первый ответ может содержать только начало цепочки.
+
+   Откройте **Стенды и версии → Только расхождения**. Проверьте отсутствующие сервисы, отличия образов при одинаковой версии и состояние приложения. Задачи Kubernetes без привязки к сервису видны на карте отдельно. Они не должны занимать строки в матрице сервисов. При замене образа без обновления метки версии приоритет имеет манифест с подтверждённым digest. История публикаций может содержать более новую сборку. При потере связи смотрите статус источника и время чтения. Последний известный образ не подтверждает, что приложение сейчас работает.
+3. Проведите запрос через приложение. Для HTTP и gRPC сохраните ID трассы, для Kafka и MQ — ID бизнес-операции и результат обработки. В Eyes откройте карту и источник сведений о связи. Если это сведения из сборки, проверьте настройку и время последнего чтения трасс.
+4. Для проверки PostgreSQL подключите БД издателя и подписчика и сверьте имена публикации, слота и подписки с администраторами БД. При нескольких подключениях к одному серверу учитывайте область каждого подключения. Один слот может появиться в нескольких чтениях.
+5. Если выбрана установка Compose, задайте параметры Jaeger через дополнительный файл `compose.traces.yaml`. Адрес в `JAEGER_URL` должен открываться **из контейнера platform**. Передайте те же параметры запуска, включая образы, что в § 5, и добавьте второй файл: `docker compose -f compose.yaml -f compose.traces.yaml up -d`. После пересоздания контейнера проверьте подключение и откройте известную трассу в нужном стенде.
+
+   ```yaml
+   services:
+     platform:
+       environment:
+         TRACES_ENABLED: "true"
+         TRACES_PROVIDER: jaeger
+         JAEGER_URL: https://jaeger.example.test
+   ```
+
+### Как проверить первый сбор
+
+Откройте **Настройки → Автосканирование**. Вверху панели виден выбранный стенд, под ним настройки исполнителей для всей установки. Переход на другой стенд меняет счётчики. Для просмотра хода работы сохранять настройки не требуется.
+
+1. Дождитесь первого полного чтения Kubernetes. Пока данных нет, проверьте доступ и список пространств имён в подключении. Готовность веб-страницы и готовность инвентаризации проверяются отдельно.
+2. При включённом сборе незавершённый прогресс виден в шапке текущей карты. Нажмите на индикатор, чтобы открыть подробности. В дроби считаются сервисы, а в строке «Сборки» — разные запущенные версии. Во время выката один сервис может ожидать сразу два манифеста.
+3. Откройте список сервисов. Сверьте digest с imageID готового пода. Если чтение прервано, дождитесь новой успешной проверки перед выводом об удалении сервиса.
+4. После получения манифестов откройте карту, выберите связь и проверьте источник данных. Манифест может описывать вызов, по которому за выбранный период не было трасс. Состояние доступности в этом случае может оставаться неизвестным.
+5. Для сравнения откройте **Историю** на карте и выберите моменты до выкладки и после. В **Сравнении стендов** включите **Только расхождения** для проверки версий. Для одноимённых топиков на разных брокерах сохраните отдельную закладку каждой связи. Если у старой закладки не определён канал, проверьте брокер в карточке связи.
+
+### 6.1. Полностью на VM, без Jenkins
+
+1. В блоке «Автосканирование» выберите «Всё на Linux / VM». Проверьте обе строки и общий лимит, по умолчанию 2 потока. Для 80 сервисов достаточно одного процесса раннера, который берёт задания из очереди. Фактические ресурсы подбирайте по размеру слоёв и JAR, скорости диска и сети.
+2. Выпустите ключ раннера. Передайте его исполнителю защищённым способом. Запустите контейнер `eyes-scanner:0.2.2 listen` (на ВМ с Docker или в Kubernetes `Deployment`) либо установите bare-metal службу systemd по [инструкции раннера](manifest-scanning.md#подготовка-исполнителя). В этом режиме не нужны джоба и токен Jenkins.
+3. Сохраните настройки. Убедитесь, что раннер подключился (`docker logs eyes-runner` / `kubectl logs deploy/eyes-runner` либо `sudo journalctl -u eyes-runner -n 30`; для bare-metal systemd при включённой очистке проверьте также `systemctl list-timers eyes-cleanup.timer`). При первом чтении Eyes сопоставит запущенные версии с каталогом и поставит пропуски в очередь. Прогресс относится к выбранному стенду.
+4. Один раз настройте [отправку события после push](manifest-scanning.md#новые-сборки-без-jenkins). Подойдут уведомитель реестра или адаптер, который преобразует его формат в JSON Eyes. Для доступа напрямую к бэкенду путь начинается с `/api/platform/`, через консоль — с `/platform/api/platform/`. Используйте отдельный ключ `EYES_SCAN_EVENT_TOKEN`. Ключ раннера не даёт права отправлять уведомления.
+5. Для проверки опубликуйте тестовый образ и повторите то же событие. Должна появиться одна запись со статусом «Готово». До выкладки версия стенда не изменится. После выкладки проверьте digest и прогресс. При пропуске уведомления версия будет найдена через Kubernetes.
+6. Если сервис удалили или выключили, он уйдёт из активного счётчика после полного актуального чтения. Во время смешанного rollout для готовности нужны манифесты всех работающих версий. Откат к известной версии использует каталог.
+
+### 6.2. Как поменять исполнителя после установки
+
+1. Подготовьте новую VM или [джобу Jenkins](manifest-scanning.md#jenkins). При первом подключении Jenkins разрешите исходящий HTTPS и задайте переменные на бэкенде. Изменения переменных окружения требуют обновления Deployment или пересоздания контейнера платформы. Переустанавливать Eyes и заново выкладывать сервисы не нужно.
+2. В «Настройки → Автосканирование» или «Подключения → Источники → Автосканирование → Настроить» измените один или оба сценария и сохраните. Новый исполнитель получает следующие задания. Принятые задания могут завершиться на прежнем исполнителе. Готовые манифесты сохраняются.
+3. После завершения работ отключите старую службу или джобу. При окончательном переходе смените общий ключ и обновите его у всех оставшихся исполнителей. Отзыв старого ключа сразу возвращает принятые задания в очередь. Если раньше сборка сама отправляла манифесты, отдельно отключите этот шаг или отзовите соответствующий токен. Переключатель не меняет чужие пайплайны.
+
+## 7. Обновление, продление лицензии и диагностика
+
+### Обновление и откат
+- **Перед обновлением версии сделайте бэкап / snapshot PostgreSQL платформы.** `helm rollback` возвращает только образы и манифесты Kubernetes — выполненные миграции Flyway автоматически не откатываются.
+- **Продление `license.key` без рестарта:** при обновлении Secret `eyes-license` платформа перечитывает смонтированный `/etc/eyes/license/license.key` автоматически в течение 1 минуты.
+
+### Частые проблемы на старте
+
+| Симптом | Причина | Решение |
+|---|---|---|
+| `ImagePullBackOff` / `manifest unknown` | При пуше образов изменился digest манифеста или не указан `image.pullSecrets` | Загрузить через `skopeo copy --preserve-digests` или обновить `digest` в `images.values.yaml`; проверить `image.pullSecrets` |
+| `eyes-platform` не проходит `startupProbe` / ошибка подключения к БД | Закрыт `NetworkPolicy` egress к БД, неверный `sslmode` или нет корпоративного CA | Проверить `networkPolicy.platformEgress` (CIDR/порт 5432), Calico `podLabels` и `trust.configMap` |
+| `PKIX path building failed` при подключении к БД / Config Server / IdP | Не смонтирован корневой CA организации | Положить `.pem` в ConfigMap, указать `trust.configMap` и убедиться, что `platform.nativeImage: true` |
+| `502 Bad Gateway` на `/platform/*` в консоли | В кластере DNS-сервис или домен отличаются от `kube-dns` / `cluster.local` | Задать `clusterDomain`, `console.resolver` и `networkPolicy.dns` в `eyes-site.yaml` |
+| `eyes-rbac-for-sec.yaml` пустой | В `eyes-site.yaml` `kubernetes.enabled: false` (дефолт) | Ожидаемо при подключении кластеров через UI; для in-cluster RBAC включите `kubernetes.enabled: true` и `kubernetes.stands` |

@@ -1,0 +1,44 @@
+// При установке заранее объявить строковый параметр DISPATCH_ID в Jenkins.
+// Вызов от Eyes по HTTPS: POST .../job/eyes-scan-team-a/buildWithParameters.
+// Только идентификатор. Никаких адресов реестра, секретов или команд в параметрах.
+pipeline {
+  agent none
+  options {
+    disableConcurrentBuilds()
+    skipDefaultCheckout(true)
+    buildDiscarder(logRotator(numToKeepStr: '30'))
+  }
+  parameters {
+    string(name: 'DISPATCH_ID', defaultValue: '', description: 'Идентификатор запуска в Eyes')
+  }
+  environment {
+    EYES_PLATFORM_URL = 'https://eyes.company.example/platform'
+  }
+  stages {
+    stage('Проверить идентификатор') {
+      steps {
+        script {
+          if (!(params.DISPATCH_ID ==~ /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/)) {
+            error('Missing or invalid dispatch ID')
+          }
+        }
+      }
+    }
+    stage('Выполнить задания Eyes') {
+      agent { label 'eyes-scan-team-a' }
+      steps {
+        withCredentials([
+          string(credentialsId: 'eyes-claim-team-a', variable: 'EYES_RUNNER_TOKEN'),
+          file(credentialsId: 'eyes-registry-team-a-readonly', variable: 'EYES_SOURCE_CREDENTIALS')
+        ]) {
+          sh '''
+            set +x
+            set -eu
+            # Локальный предел агента. Общий лимит задаётся в Eyes, по умолчанию 2.
+            /opt/eyes/bin/eyes-runner drain --dispatch-id "$DISPATCH_ID" --parallel 4
+          '''
+        }
+      }
+    }
+  }
+}

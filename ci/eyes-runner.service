@@ -1,0 +1,26 @@
+[Unit]
+Description=Eyes manifest scanner
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=eyes-runner
+Group=eyes-runner
+Environment=EYES_PLATFORM_URL=https://eyes.company.example/platform
+LoadCredential=runner-token:/etc/eyes/runner-token
+LoadCredential=sources:/etc/eyes/sources
+StateDirectory=eyes-runner
+StateDirectoryMode=0700
+# Local ceiling. The installation-wide setting in Eyes defaults to two scans.
+ExecStart=/opt/eyes/bin/eyes-runner listen --parallel 4
+Restart=on-failure
+RestartSec=15s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

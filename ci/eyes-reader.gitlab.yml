@@ -1,0 +1,29 @@
+.eyes-reader-scan:
+  stage: test
+  script:
+    - python3 "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" scan
+  artifacts:
+    access: developer
+    expire_in: 1 week
+    paths:
+      - .eyes-reader/manifest.json
+      - .eyes-reader/scanned.json
+
+.eyes-reader-check:
+  extends: .eyes-reader-scan
+  script:
+    - python3 "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" check
+  artifacts:
+    paths:
+      - .eyes-reader/manifest.json
+      - .eyes-reader/checked.json
+
+.eyes-reader-publish:
+  stage: deploy
+  rules:
+    - if: '$EYES_PUBLISH == "true" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH && $CI_COMMIT_TAG == null && $CI_PIPELINE_SOURCE != "merge_request_event"'
+    - when: never
+  environment:
+    name: eyes-publication
+  script:
+    - python3 "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" publish
