@@ -24,7 +24,7 @@
 
 ## Вход через Keycloak
 
-Включите `auth.oidc.enabled`, задайте issuer конкретного realm, ID клиента и публичный HTTPS-адрес консоли в `auth.oidc.publicUrl`. Укажите Secret конфиденциального клиента в обязательном `auth.oidc.clientSecret`. Готовый блок `auth.oidc` можно собрать в интерактивном конфигураторе [INSTALL.html](INSTALL.html).
+Включите `auth.oidc.enabled`, задайте issuer конкретного realm, ID клиента и публичный HTTPS-адрес консоли в `auth.oidc.publicUrl`. Укажите Secret конфиденциального клиента в обязательном `auth.oidc.clientSecret`. Готовый блок `auth.oidc` можно собрать в интерактивном конфигураторе [INSTALL.html](https://yigittushka.github.io/eyes-releases/INSTALL.html).
 
 В Keycloak включите Client authentication и Standard flow с PKCE `S256`. Зарегистрируйте точный callback `https://eyes.example.test/platform/api/platform/auth/oidc/callback` и post-logout redirect URI `https://eyes.example.test/`. Для отзыва сессий из Keycloak укажите Backchannel logout URL `https://eyes.example.test/platform/api/platform/auth/oidc/backchannel-logout` и включите Backchannel logout session required для выхода из конкретной сессии. Keycloak должен иметь доступ к этому HTTPS-адресу. В `networkPolicy.platformEgress` разрешите платформе HTTPS к issuer и адресам discovery, token, JWKS и UserInfo, которые использует realm. Для TLS с корпоративным CA укажите `auth.oidc.caSecret`.
 
@@ -210,7 +210,7 @@ helm upgrade --install eyes ./deploy/helm/eyes --namespace eyes --create-namespa
   -f eyes-site.yaml -f images.values.yaml --wait
 ```
 
-Минимальный шаблон конфигурации лежит рядом в [values-quickstart.yaml](values-quickstart.yaml), а интерактивный генератор — в [INSTALL.html](INSTALL.html).
+Минимальный шаблон конфигурации лежит рядом в [values-quickstart.yaml](values-quickstart.yaml), а интерактивный генератор — в [INSTALL.html](https://yigittushka.github.io/eyes-releases/INSTALL.html).
 
 `values.schema.json` отклоняет до установки неизвестный ключ, образ без дайджеста, пользователя root, пароль в адресе базы и переменную с секретом в `platform.extraEnv`, заданную значением, а не ссылкой на Secret.
 
