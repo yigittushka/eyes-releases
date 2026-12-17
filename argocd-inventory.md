@@ -27,9 +27,9 @@ green=https://kubernetes.default.svc/cdc-rest
 
 ## Дополнительные источники и автономный отчёт
 
-- При `KUBERNETES_ARGO_CD_APPLICATIONS=true` считыватель `KubernetesArgoCd` ищет в разрешённых namespace локальную однозначную успешную синхронизацию нагрузки из одного источника. Показывает её в карточке сервиса. Внешний управляющий кластер и приложения из нескольких источников этой проекцией не покрываются.
-- При `KUBERNETES_STRIMZI_KAFKA=true` `KubernetesStrimzi` читает Kafka, KafkaTopic, KafkaConnect и KafkaConnector. Платформа также имеет `источник Kafka Connect REST`. Для построения потоков `ReplicationGraph` сопоставляет коннекторы с данными брокера и баз.
-- `Сборщик инвентаризации` запускается отдельно. Он использует API Argo CD и не изменяет кластер или Eyes. Это инструмент пилота. Автоматического импорта его отчёта в консоль нет.
+- При `KUBERNETES_ARGO_CD_APPLICATIONS=true` считыватель [KubernetesArgoCd](../platform/src/main/java/dev/eyes/platform/source/kubernetes/KubernetesArgoCd.java) ищет в разрешённых namespace локальную однозначную успешную синхронизацию нагрузки из одного источника. Показывает её в карточке сервиса. Внешний управляющий кластер и приложения из нескольких источников этой проекцией не покрываются.
+- При `KUBERNETES_STRIMZI_KAFKA=true` [KubernetesStrimzi](../platform/src/main/java/dev/eyes/platform/source/kubernetes/KubernetesStrimzi.java) читает Kafka, KafkaTopic, KafkaConnect и KafkaConnector. Платформа также имеет [источник Kafka Connect REST](../platform/src/main/java/dev/eyes/platform/source/kafka/connect/KafkaConnectReader.java). Для построения потоков [ReplicationGraph](../platform/src/main/java/dev/eyes/platform/stand/ReplicationGraph.java) сопоставляет коннекторы с данными брокера и баз.
+- [Сборщик инвентаризации](../lab/scripts/argocd_inventory.py) запускается отдельно. Он использует API Argo CD и не изменяет кластер или Eyes. Это инструмент пилота. Автоматического импорта его отчёта в консоль нет.
 
 ## Получение инвентаризации
 

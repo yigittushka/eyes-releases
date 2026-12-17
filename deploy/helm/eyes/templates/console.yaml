@@ -61,6 +61,42 @@ spec:
         - name: console
           image: {{ include "eyes.image" (dict "root" . "image" $c.image) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              need_auto=0
+              if [ -z "${RESOLVER:-}" ] || [ "${RESOLVER}" = "auto" ]; then
+                need_auto=1
+              elif command -v getent >/dev/null 2>&1; then
+                for tok in ${RESOLVER}; do
+                  host="${tok#[}"
+                  host="${host%]}"
+                  host="${host%:*}"
+                  case "${host}" in
+                    *[!0-9.:a-fA-F]*)
+                      if ! getent hosts "${host}" >/dev/null 2>&1; then
+                        need_auto=1
+                        break
+                      fi
+                      ;;
+                  esac
+                done
+              fi
+              if [ "${need_auto}" = "1" ]; then
+                has_v6=0
+                [ -r /proc/net/if_inet6 ] && grep -q . /proc/net/if_inet6 && has_v6=1
+                RESOLVER=$(awk -v v6="$has_v6" 'BEGIN{ORS=" "} $1=="nameserver" && $2 !~ /%/ {if ($2 ~ ":") {if (v6=="1") print "["$2"]"} else {print $2}}' /etc/resolv.conf)
+                RESOLVER="${RESOLVER% }"
+                export RESOLVER="${RESOLVER:-127.0.0.11}"
+              fi
+              if [ "${CLUSTER_DOMAIN_CONFIGURED:-cluster.local}" = "cluster.local" ]; then
+                dom=$(awk '$1=="search" {for(i=2;i<=NF;i++) if($i ~ /^svc\./){sub(/^svc\./,"",$i); print $i; exit}}' /etc/resolv.conf)
+                if [ -n "${dom:-}" ]; then
+                  export PLATFORM_UPSTREAM="{{ $fullname }}-platform.{{ .Release.Namespace }}.svc.${dom}:8080"
+                fi
+              fi
+              exec /docker-entrypoint.sh nginx -g 'daemon off;'
           ports:
             - name: http
               containerPort: 8080
@@ -69,6 +105,8 @@ spec:
             # Nginx's resolver does not use the search domains: the platform is named in full.
             - name: PLATFORM_UPSTREAM
               value: {{ printf "%s-platform.%s.svc.%s:8080" $fullname .Release.Namespace $v.clusterDomain | quote }}
+            - name: CLUSTER_DOMAIN_CONFIGURED
+              value: {{ $v.clusterDomain | quote }}
             - name: RESOLVER
               value: {{ $c.resolver | quote }}
           readinessProbe:

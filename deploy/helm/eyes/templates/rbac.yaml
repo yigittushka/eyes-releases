@@ -4,8 +4,27 @@ No secrets or writes. WatchList can request a scoped watch for regular workload 
 */ -}}
 {{- $v := .Values -}}
 {{- $fullname := include "eyes.fullname" . -}}
-{{- if and $v.kubernetes.enabled $v.rbac.create }}
+{{- $reader := gt (len $v.rbac.readerNamespaces) 0 -}}
+{{- if and $reader (or $v.kubernetes.enabled (not $v.rbac.create) $v.kubernetes.strimziRestart (not (empty $v.kubernetes.configMapNames))) -}}
+{{- fail "rbac.readerNamespaces requires rbac.create, kubernetes.enabled=false, no ConfigMaps and no restart permissions" -}}
+{{- end -}}
+{{- if and (or $reader $v.kubernetes.enabled) $v.rbac.create }}
 {{- $namespaces := include "eyes.readNamespaces" . | fromJsonArray }}
+{{- $account := printf "%s-platform" $fullname }}
+{{- if $reader }}
+{{- $namespaces = $v.rbac.readerNamespaces | sortAlpha }}
+{{- $account = printf "%s-reader" $fullname }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reader
+automountServiceAccountToken: false
+{{- end }}
 {{- range $namespace := $namespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -221,7 +240,7 @@ roleRef:
   name: {{ $fullname }}-platform-read
 subjects:
   - kind: ServiceAccount
-    name: {{ $fullname }}-platform
+    name: {{ $account }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}
 {{- if and $v.rbac.namespaceLabels $namespaces }}
@@ -257,7 +276,7 @@ roleRef:
   name: {{ $namespaceName }}
 subjects:
   - kind: ServiceAccount
-    name: {{ $fullname }}-platform
+    name: {{ $account }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
 {{- if $v.rbac.clusterRole }}
@@ -296,7 +315,7 @@ roleRef:
   name: {{ $clusterName }}
 subjects:
   - kind: ServiceAccount
-    name: {{ $fullname }}-platform
+    name: {{ $account }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
 {{- end }}

@@ -65,8 +65,8 @@ console:
   tolerations: []
   affinity: {}
   spreadOverNodes: ScheduleAnyway
-  # The DNS server Nginx asks for the platform's address: the cluster's DNS service.
-  resolver: kube-dns.kube-system.svc.cluster.local
+  # The DNS server Nginx asks for the platform's address. "auto" reads nameserver IPs from the pod's /etc/resolv.conf.
+  resolver: auto
 
 # The platform's own PostgreSQL, outside the chart. Flyway migrates it when the platform starts.
 # A chart rollback does not roll the database back: take a snapshot of it before an upgrade.
@@ -148,6 +148,8 @@ auth:
 
 # The settings service (Spring Cloud Config Server), read-only. Empty url: settings are not consulted.
 settings:
+  # Hide unverified Config Server branch values when a running pod cannot report its revision.
+  requirePodRevision: false
   url: ""
   username: ""
   passwordSecret:
@@ -240,6 +242,9 @@ kubernetes:
   calico: false
 
 rbac:
+  # For a UI connector, create an independent read-only <release>-reader in the release namespace.
+  # Leave empty for the built-in platform reader. Does not enable a second source of Kubernetes data.
+  readerNamespaces: []
   # A Role and RoleBinding in every namespace read: get and list only, never secrets.
   create: true
   # Objects of the whole cluster (Calico's global policies, network sets, IP pools) need a ClusterRole.
@@ -364,11 +369,10 @@ ingress:
 
 networkPolicy:
   enabled: true
-  # The cluster's DNS: every pod asks it.
+  # The cluster's DNS: every pod asks it (any DNS pod in this namespace plus NodeLocal DNSCache 169.254.0.0/16).
   dns:
     namespace: kube-system
-    podLabels:
-      k8s-app: kube-dns
+    podLabels: {}
   # Where the Kubernetes API answers (the addresses of the control plane, not the kubernetes Service). Empty cidrs:
   # these ports anywhere.
   kubernetesApi:

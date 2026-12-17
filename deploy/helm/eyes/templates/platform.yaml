@@ -59,6 +59,9 @@
 {{- with .tokenSecret -}}{{- $env = append $env (dict "name" "TRAFFIC_ISTIO_TOKEN" "valueFrom" (dict "secretKeyRef" .)) -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+{{- if $v.settings.requirePodRevision -}}
+{{- $env = append $env (dict "name" "SETTINGS_REQUIRE_POD_REVISION" "value" "true") -}}
+{{- end -}}
 {{- with $v.settings.url -}}{{- $env = append $env (dict "name" "SETTINGS_URL" "value" .) -}}{{- end -}}
 {{- with $v.settings.username -}}{{- $env = append $env (dict "name" "SETTINGS_USER" "value" .) -}}{{- end -}}
 {{- with $v.settings.passwordSecret.name -}}

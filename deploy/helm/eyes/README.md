@@ -2,7 +2,7 @@
 
 Платформа и консоль в Kubernetes: два Deployment по две реплики, Service, вход снаружи (Ingress) значениями. База — PostgreSQL организации: в чарте её нет.
 
-Для быстрого UI-first запуска начните с [руководства по установке](../../../INSTALL.md) и минимального шаблона [values-quickstart.yaml](../../../values-quickstart.yaml). Ниже — полный справочник всех параметров чарта.
+Для быстрого UI-first запуска начните с [руководства по установке](../../../docs/install.md) и минимального шаблона [values-quickstart.yaml](values-quickstart.yaml). Ниже — полный справочник всех параметров чарта.
 
 ## Что положить до установки
 
@@ -24,7 +24,7 @@
 
 ## Вход через Keycloak
 
-Включите `auth.oidc.enabled`, задайте issuer конкретного realm, ID клиента и публичный HTTPS-адрес консоли в `auth.oidc.publicUrl`. Укажите Secret конфиденциального клиента в обязательном `auth.oidc.clientSecret`. Готовый блок `auth.oidc` можно собрать в интерактивном конфигураторе [INSTALL.html](https://yigittushka.github.io/eyes-releases/INSTALL.html).
+Включите `auth.oidc.enabled`, задайте issuer конкретного realm, ID клиента и публичный HTTPS-адрес консоли в `auth.oidc.publicUrl`. Укажите Secret конфиденциального клиента в обязательном `auth.oidc.clientSecret`. Пример значений с привязкой ролей и ссылками на Secret лежит в [oidc.yaml](../tests/values/oidc.yaml). Передайте его вместе с [external-db.yaml](../tests/values/external-db.yaml) как пример конфигурации двух реплик за Ingress.
 
 В Keycloak включите Client authentication и Standard flow с PKCE `S256`. Зарегистрируйте точный callback `https://eyes.example.test/platform/api/platform/auth/oidc/callback` и post-logout redirect URI `https://eyes.example.test/`. Для отзыва сессий из Keycloak укажите Backchannel logout URL `https://eyes.example.test/platform/api/platform/auth/oidc/backchannel-logout` и включите Backchannel logout session required для выхода из конкретной сессии. Keycloak должен иметь доступ к этому HTTPS-адресу. В `networkPolicy.platformEgress` разрешите платформе HTTPS к issuer и адресам discovery, token, JWKS и UserInfo, которые использует realm. Для TLS с корпоративным CA укажите `auth.oidc.caSecret`.
 
@@ -41,7 +41,7 @@ TeamService определяет членство по подтверждённ�
 #### Каталоги БД стенда
 
 У каждого сервера в `data.catalogs` свой идентификатор и ссылки на ключи существующего Secret.
-Сервера можно подключать к одному стенду. Учётным записям каталогов требуются только права чтения метаданных (без чтения пользовательских данных).
+Сервера можно подключать к одному стенду. Права каталожных ролей перечислены в README соответствующих модулей в `catalog/`.
 
 ```yaml
 data:
@@ -60,9 +60,9 @@ data:
 
 `data.postgresRoutineBodies: true` включает извлечение имён таблиц из простых SQL-тел функций
 и процедур PostgreSQL 14+. По умолчанию используются связи из `pg_depend`. В снимок записываются
-только подтверждённые имена и их происхождение.
+только подтверждённые имена и их происхождение. [Условия сбора и его пределы](../../../docs/postgres-routine-dependencies.md)
 
-Для Redis укажите `data.redisCatalogs` с `id`, `environment`, `address` (`rediss://` для TLS) и ссылками на Secret. Для постоянного хранилища укажите `durableStore: true`. Чтение расписания RDB отдельно включается через `inspectRdbSchedule: true`. Выборка ключей для отдельного узла включается через `keyspaceScopes`, например `[{id: orders, prefix: "order:"}]`.
+Для Redis укажите `data.redisCatalogs` с `id`, `environment`, `address` (`rediss://` для TLS) и ссылками на Secret. Для постоянного хранилища укажите `durableStore: true`. Чтение расписания RDB отдельно включается через `inspectRdbSchedule: true`. Выборка ключей для отдельного узла включается через `keyspaceScopes`, например `[{id: orders, prefix: "order:"}]`. Подробности об ограничениях и правах приведены в [описании каталога Redis](../../../docs/redis-catalog.md).
 Для MongoDB, Elasticsearch и OpenSearch используйте `data.documentCatalogs` с теми же ссылками,
 `engine`, `url` и явным списком `scopes` (базы MongoDB или шаблоны индексов). MongoDB может указать `authDatabase`.
 На один стенд можно добавить несколько источников. Укажите разрешённые адреса этих серверов в политике сети.
@@ -131,10 +131,12 @@ DaemonSets, Services и Ingress. После первого снимка плат
 `resourceVersion`. При отказе в `watch`, истечении позиции или неполном ответе используется постраничный
 `LIST`, после чего платформа запрашивает новую позицию. Кэш ограничен по размеру и хранит только поля,
 которые нужны карте и инвентаризации. Разрешённые ConfigMap по-прежнему читаются отдельно при обновлении.
+[Лимиты и требования WatchList](../../../docs/kubernetes-routes-watch.md)
 
 Для отдельных контроллеров включите `kubernetes.istioServiceEntries`, `kubernetes.argoCdApplications`,
 `kubernetes.kedaScaledObjects` или `kubernetes.strimziKafka`. Чарт добавляет только `list` на выбранные ресурсы в настроенных локальных
 пространствах имён. Для отдельных кластеров это разрешение выдаётся на их стороне.
+[Поддерживаемые поля и требования](../../../docs/kubernetes-routes-watch.md#дополнительные-ресурсы-контроллеров)
 
 #### Подтверждения конфигурации
 
@@ -157,7 +159,7 @@ configEvidence:
 получает файлы в каталоге `/etc/eyes/config-evidence` только для чтения. При отсутствии ключа
 или ConfigMap платформа продолжает работать и сообщает о недоступности снимка этого стенда.
 После изменения содержимого kubelet обновляет файлы при следующей синхронизации, а Eyes читает их
-при очередном опросе. Обновление содержимого проходит без рестарта Pod.
+при очередном опросе. Обновление содержимого проходит без рестарта Pod. [Обновление смонтированной ConfigMap](https://kubernetes.io/docs/concepts/configuration/configmap/#mounted-configmaps-are-updated-automatically)
 
 #### Источник трасс
 
@@ -189,6 +191,7 @@ traces:
 Для поиска трасс по UUID запроса в «Сценариях» задайте `traces.elasticApm.correlationField`, например
 `labels.correlation_id`. По умолчанию поле пустое. Настройка включает точный поиск по одному полю
 спанов и транзакций Elastic APM в выбранном потоке и стенде. Поиск выполняется без учёта регистра.
+[Контракт поиска и настройка поля](../../../docs/trace-providers.md#поиск-по-uuid-корреляции-и-атрибутам-трасс-qa)
 
 `traces.samplingRate` задаётся только при известной настроенной доле выборки от 0 до 1.
 В консоли её видно рядом с окном наблюдения. При неизвестной доле отсутствие ненаблюдаемого вызова не оценивается. По умолчанию `traces.ignoredRoutes` исключает служебные и OpenAPI/Swagger маршруты (`/actuator`, `/api/platform`, `/v3/api-docs`, `/swagger-ui`, `/swagger-resources`, `/openapi.json`, `/openapi.yaml`).
@@ -201,16 +204,15 @@ Prometheus нескольких кластеров укажите `cluster` у �
 задайте `traffic.istio.tokenSecret` с именем Secret и ключом. Для этого подключения используется HTTPS,
 а корпоративный CA можно передать через `trust`. Сохраните доступ исходящих соединений платформы к выбранному
 endpoint в `networkPolicy.platformEgress`. Порог деградации HTTP по p95 задаёт `traffic.httpP95WarningMs`,
-по умолчанию `1000` мс.
+по умолчанию `1000` мс. [Настройка и правила режима «Трафик»](../../../docs/map-traffic.md)
 
 ## Установка
 
 ```bash
-helm upgrade --install eyes ./deploy/helm/eyes --namespace eyes --create-namespace \
-  -f eyes-site.yaml -f images.values.yaml --wait
+helm upgrade --install eyes deploy/helm/eyes --namespace eyes --values my-values.yaml
 ```
 
-Минимальный шаблон конфигурации лежит рядом в [values-quickstart.yaml](../../../values-quickstart.yaml), а интерактивный генератор — в [INSTALL.html](https://yigittushka.github.io/eyes-releases/INSTALL.html).
+Пример значений — `deploy/helm/tests/values/external-db.yaml`: внешняя база, две реплики, три читаемых пространства имён, корневой сертификат организации, Ingress. Все имена в нём выдуманные.
 
 `values.schema.json` отклоняет до установки неизвестный ключ, образ без дайджеста, пользователя root, пароль в адресе базы и переменную с секретом в `platform.extraEnv`, заданную значением, а не ссылкой на Secret.
 
@@ -226,3 +228,35 @@ helm upgrade --install eyes ./deploy/helm/eyes --namespace eyes --create-namespa
 ## Обновление
 
 Миграции базы идут при старте платформы; Flyway держит блокировку, две реплики друг другу не мешают. **Откат чарта базу не откатывает: перед обновлением снимите снимок базы.**
+
+## Проверка без кластера
+
+```bash
+python3 -m unittest discover -s deploy/helm/tests -v
+```
+
+`helm lint`, отрисовка со значениями по умолчанию и с примером, проверка по схемам Kubernetes 1.30 и 1.36 (kubeconform), отсутствие секретов в отрисованном, контекст безопасности и пределы у каждого контейнера, права только на чтение, отказ схемы на опечатку. Helm и kubeconform берутся из `deploy/helmw` и `deploy/kubeconformw` — версия закреплена, архив сверяется по sha256 и кладётся в `build/tools`.
+
+## Проверка в kind
+
+```bash
+python3 deploy/helm/kind/run.py
+```
+
+Собирает образы платформы и консоли (и платформу, доверяющую тестовому ключу поставщика вместо настоящего — только для проверки лицензии), поднимает кластер `eyes-chart` из трёх узлов и реестр рядом с ним, кладёт туда образы, ставит ingress-nginx, одноразовый PostgreSQL в своё пространство имён, Secret с придуманными на месте значениями и три читаемых пространства имён с парой пустых Deployment, ставит чарт с [`deploy/helm/kind/values.yaml`](../kind/values.yaml) — образы по дайджесту из реестра — и проверяет по строке на пункт:
+
+1. обе реплики готовы, миграции применены один раз;
+2. реплики отдают карту стенда одинаково;
+3. общую работу делает одна реплика;
+4. вход через одну реплику держится на другой и после удаления пода;
+5. у учётной записи платформы нет `get`/`list` на `secrets`;
+6. обновление со сменой значения не теряет ни одного чтения при опросе каждые 200 мс;
+7. изменение через одну реплику приходит в поток событий другой;
+8. каждый контейнер запущен из образа, вытянутого из реестра по дайджесту;
+9. реплики на разных узлах, бюджет прерываний отпускает по одной, вывод узла (`kubectl drain`) не теряет чтения;
+10. консоль и API отвечают снаружи через Ingress чарта;
+11. поток событий через Ingress во время обновления: теряется ли событие, сколько обрывов;
+12. NetworkPolicy держит: к платформе — только консоль, наружу каждая часть — только куда можно;
+13. ключ лицензии файлом из Secret: образ отклоняет ключ, подписанный не поставщиком; платформа с тестовым ключом поставщика его принимает; новый ключ в Secret берётся без перезапуска.
+
+В конце удаляет кластер, реестр и образы (`--keep` оставляет). Шаги по отдельности — `up`, `check`, `down`; `--only 9,11` — только названные проверки. Первому запуску нужна сеть: манифест ingress-nginx (сверяется по sha256), его образы, образ реестра.

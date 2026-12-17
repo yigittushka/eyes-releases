@@ -5,7 +5,11 @@ The console is reached from outside and goes only to the platform.
 {{- $v := .Values -}}
 {{- $fullname := include "eyes.fullname" . -}}
 {{- if $v.networkPolicy.enabled }}
-{{- $dns := dict "to" (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $v.networkPolicy.dns.namespace)) "podSelector" (dict "matchLabels" $v.networkPolicy.dns.podLabels))) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP")) -}}
+{{- $dnsPeer := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $v.networkPolicy.dns.namespace)) -}}
+{{- if $v.networkPolicy.dns.podLabels -}}
+{{- $_ := set $dnsPeer "podSelector" (dict "matchLabels" $v.networkPolicy.dns.podLabels) -}}
+{{- end -}}
+{{- $dns := dict "to" (list $dnsPeer (dict "ipBlock" (dict "cidr" "169.254.0.0/16"))) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP")) -}}
 {{- $platformEgress := list $dns -}}
 {{- if $v.kubernetes.enabled -}}
 {{- $ports := list -}}

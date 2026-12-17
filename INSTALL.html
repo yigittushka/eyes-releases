@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Eyes 0.2.2 — Офлайн-конфигуратор установки</title>
+  <title>Eyes 0.2.3 — Офлайн-конфигуратор установки</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -208,7 +208,7 @@
         </div>
         <div>
           <div class="title-row">
-            <h1 id="pageTitle">Установка Eyes 0.2.2</h1>
+            <h1 id="pageTitle">Установка Eyes 0.2.3</h1>
             <span class="pill" id="platformBadge">linux/amd64 · offline</span>
           </div>
           <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
@@ -442,7 +442,18 @@
               </div>
               <div class="field">
                 <label for="fIngressNs">Namespace ingress-контроллера (consoleFrom)</label>
-                <input id="fIngressNs" class="input mono" value="ingress-nginx" placeholder="пусто = любой peer" />
+                <input id="fIngressNs" class="input mono" value="haproxy-controller" placeholder="namespace контроллера" />
+                <small>Сверьте namespace подов контроллера в кластере. Имя IngressClass его не определяет.</small>
+              </div>
+              <div class="field">
+                <label for="fIngressCidrs">Дополнительные CIDR источников Ingress через запятую</label>
+                <input id="fIngressCidrs" class="input mono" placeholder="192.0.2.8/32, 192.0.2.9/32" />
+                <small>Для внешнего HAProxy или hostNetwork укажите адреса, видимые на входе в консоль. Можно оставить только CIDR, очистив namespace.</small>
+              </div>
+              <div class="field">
+                <label for="fPlatformTargets">Дополнительные исходящие подключения платформы по TCP</label>
+                <input id="fPlatformTargets" class="input mono" placeholder="192.0.2.10/32:6443, 192.0.2.12/32:443" />
+                <small>Через запятую укажите CIDR:порт для API Kubernetes, Config Server и других источников. Разрешайте только нужные адреса и порты, включая подключения из консоли.</small>
               </div>
             </div>
           </section>
@@ -544,7 +555,7 @@
               </div>
 
               <label class="toggle-row">
-                <span>Нестандартный DNS / clusterDomain</span>
+                <span>Ручное переопределение DNS / clusterDomain (по умолчанию — авто из <code>/etc/resolv.conf</code>)</span>
                 <span class="switch"><input id="tDns" type="checkbox" /><span class="slider"></span></span>
               </label>
               <div id="bDns" class="sub-block hidden">
@@ -553,8 +564,8 @@
                   <input id="fClusterDomain" class="input mono" value="cluster.local" />
                 </div>
                 <div class="field">
-                  <label for="fResolver">console.resolver</label>
-                  <input id="fResolver" class="input mono" value="kube-dns.kube-system.svc.cluster.local" />
+                  <label for="fResolver">console.resolver (IP или auto)</label>
+                  <input id="fResolver" class="input mono" value="auto" />
                 </div>
               </div>
             </div>
@@ -624,7 +635,7 @@
 
   <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
   <script>
-    const VERSION = '0.2.2'.startsWith('{{') ? '0.2.2' : '0.2.2';
+    const VERSION = '0.2.3'.startsWith('{{') ? '0.2.3' : '0.2.3';
     const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
 
     document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
@@ -656,7 +667,7 @@
       ['p3', 'На рабочей станции / бастионе установлены shasum/sha256sum, skopeo (или crane), kubectl, helm >= 3.12.'],
       ['p4', 'Выделены DNS-имя, IngressClass и TLS Secret; при внутреннем TLS подготовлен PEM корневого CA.'],
       ['p5', 'Уточнены CIDR/порт PostgreSQL платформы для NetworkPolicy, namespace ingress-контроллера и метки сегментов VLAN/DMZ (Calico).'],
-      ['p6', 'Проверено, отличается ли DNS-сервис кластера от kube-dns.kube-system.svc.cluster.local / cluster.local.'],
+      ['p6', 'DNS и clusterDomain для eyes-console определяются автоматически из /etc/resolv.conf пода (console.resolver: auto).'],
     ];
 
     function shQuote(v) {
@@ -769,6 +780,11 @@
         ingressClass: $('fIngressClass').value.trim() || 'haproxy',
         tlsSecret: $('fTlsSecret').value.trim() || 'eyes-tls',
         ingressNs: $('fIngressNs').value.trim(),
+        ingressCidrs: $('fIngressCidrs').value.trim() ? $('fIngressCidrs').value.split(',').map(item => item.trim()) : [],
+        platformTargets: $('fPlatformTargets').value.trim() ? $('fPlatformTargets').value.split(',').map(item => {
+          const parts = /^(.+\/\d+):(\d+)$/.exec(item.trim());
+          return { cidr: parts?.[1] ?? '', port: portNumber(parts?.[2] ?? '') };
+        }) : [],
         license: $('tLicense').checked,
         ca: $('tCa').checked,
         caCm: $('fCaCm').value.trim() || 'corp-root-ca',
@@ -788,7 +804,7 @@
         oidcDefaultRole: $('fOidcDefaultRole').value,
         dns: $('tDns').checked,
         clusterDomain: $('fClusterDomain').value.trim() || 'cluster.local',
-        resolver: $('fResolver').value.trim() || 'kube-dns.kube-system.svc.cluster.local',
+        resolver: $('fResolver').value.trim() || 'auto',
         compSource: $('fCompSource').value || 'archive',
         compRegistry: ($('fCompRegistry').value.trim() || 'registry.example.test/eyes').replace(/\/+$/, ''),
         compBind: $('fCompBind').value.trim() || '127.0.0.1',
@@ -962,11 +978,15 @@
       if (uses(s.plan, 'JENKINS')) {
         L.push('    # Добавьте здесь разрешённый IP / CIDR и HTTPS-порт Jenkins по правилам вашей сети.');
       }
+      for (const target of s.platformTargets) allowEgress([target.cidr], target.port);
+      L.push('  consoleFrom:');
       if (s.ingressNs) {
-        L.push('  consoleFrom:');
         L.push('    - namespaceSelector:');
         L.push('        matchLabels:');
         L.push(`          kubernetes.io/metadata.name: ${yamlStr(s.ingressNs)}`);
+      }
+      for (const cidr of s.ingressCidrs) {
+        L.push('    - ipBlock:', '        cidr: ' + yamlStr(cidr));
       }
       return L.join('\n');
     }
@@ -1560,6 +1580,9 @@
         ['fClusterDomain', !compose && s.dns && !/^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$/.test(s.clusterDomain), 'Укажите домен кластера без схемы и учётных данных.'],
         ['fRegistry', !compose && !validRegistry(s.registry), 'Укажите реестр без схемы и учётных данных, например registry.example.test:5443/team/eyes. Для входа используйте Pull Secret.'],
         ['fDbUrl', !compose && s.dbPort === null, 'Проверьте JDBC URL PostgreSQL. Укажите адрес без логина, пароля и пароля ключа TLS (sslpassword). Используйте один общий порт от 1 до 65535 для всех узлов. По умолчанию используется 5432.'],
+        ['fIngressNs', !compose && (s.ingressNs ? !/^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/.test(s.ingressNs) : s.ingressCidrs.length === 0), 'Укажите namespace ingress-контроллера или его CIDR.'],
+        ['fIngressCidrs', !compose && s.ingressCidrs.some(cidr => !validCidr(cidr) || cidr.endsWith('/0')), 'Проверьте CIDR источников Ingress. Префикс /0 открывает доступ всем. ' + networkHint],
+        ['fPlatformTargets', !compose && s.platformTargets.some(item => !validCidr(item.cidr) || item.cidr.endsWith('/0') || !item.port), 'Укажите CIDR с ненулевым префиксом и TCP-портом от 1 до 65535, например 192.0.2.10/32:6443.'],
         ['fDbCidr', !compose && !s.dbCidrs.every(validCidr), 'Проверьте CIDR базы данных. ' + networkHint],
         ['fOidcIssuer', oidc && issuerPort(s.oidcIssuer) === null, 'Укажите HTTPS-адрес Issuer без учётных данных, параметров запроса и фрагмента.'],
         ['fOidcCidrs', oidc && !s.oidcCidrs.every(validCidr), 'Перечислите сети OIDC через запятую. ' + networkHint],

@@ -165,6 +165,7 @@
         "caSecret": { "$ref": "#/definitions/secretRef" },
         "label": { "type": "string" },
         "profiles": { "$ref": "#/definitions/pairs" },
+        "requirePodRevision": { "type": "boolean" },
         "teamsApplication": { "type": "string", "minLength": 1 },
         "teamsFile": { "type": "string", "minLength": 1 }
       }
@@ -342,6 +343,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "readerNamespaces": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/namespace" } },
         "namespaceLabels": { "type": "boolean" },
         "create": { "type": "boolean" },
         "clusterRole": { "type": "boolean" }
