@@ -1,6 +1,6 @@
-# Eyes 0.2.3 — Комплект развёртывания (Helm / Argo CD / Docker Compose)
+# Eyes 0.2.4 — Комплект развёртывания (Helm / Argo CD / Docker Compose)
 
-Чистый репозиторий манифестов и документации для развёртывания платформы **Eyes 0.2.3** (`linux/amd64`) в закрытом корпоративном контуре. Не содержит исходного кода продукта, бинарных архивов и секретов — подходит для прямого импорта во внутренний Git / GitOps (Argo CD).
+Чистый репозиторий манифестов и документации для развёртывания платформы **Eyes 0.2.4** (`linux/amd64`) в закрытом корпоративном контуре. Не содержит исходного кода продукта, бинарных архивов и секретов — подходит для прямого импорта во внутренний Git / GitOps (Argo CD).
 
 - **Интерактивный конфигуратор установки (веб-страница):** [**Открыть `INSTALL.html` в браузере**](https://yigittushka.github.io/eyes-releases/INSTALL.html) *(в закрытом контуре после `git clone` просто откройте локальный файл `INSTALL.html` — работает офлайн без внешних запросов)* — он проверит пререквизиты, соберёт `eyes-site.yaml` под ваш контур и подставит адреса во все команды.
 - **Полное руководство по установке и ИБ:** [`INSTALL.md`](INSTALL.md)
@@ -8,17 +8,17 @@
 - **Автосканирование JVM (`eyes-scanner` в K8s / Docker / VM / Jenkins):** [`manifest-scanning.md`](manifest-scanning.md)
 - **Интеграция в CI/CD пайплайны:** [`ci/README.md`](ci/README.md)
 - **Инвентаризация Argo CD:** [`argocd-inventory.md`](argocd-inventory.md)
-- **Офлайн-архив `eyes-0.2.3-amd64.tar.gz` (для air-gap без зеркала реестра):** вкладка [**Releases (`v0.2.3`)**](../../releases/tag/v0.2.3)
+- **Офлайн-архив `eyes-0.2.4-amd64.tar.gz` (для air-gap без зеркала реестра):** вкладка [**Releases (`v0.2.4`)**](../../releases/tag/v0.2.4)
 
 ---
 
-## Верифицированные OCI-образы релиза `0.2.3` (`linux/amd64`)
+## Верифицированные OCI-образы релиза `0.2.4` (`linux/amd64`)
 
 | Компонент | Образ (в зеркале реестра) | Digest (`sha256`) | Профиль контейнера |
 |---|---|---|---|
-| Платформа | `<registry-mirror>/yigitturdeiv/eyes-platform:0.2.3` | `sha256:98f44e9eec44dd5f1ab405d6d0da89917edc6987bf7c197e8a5e53e038ae7acc` | Distroless Native, `UID 10001`, без `sh`/JDK |
-| Веб-консоль | `<registry-mirror>/yigitturdeiv/eyes-console:0.2.3` | `sha256:9b6ca9974372a10869b3aad5df72b8a6bfa05e30c6e54a22a5594ac5e2f1025a` | Nginx unprivileged, `UID 101`, офлайн `/docs.html` |
-| Сканер и раннер | `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.3` | `sha256:e5ebcc2043ddcee919c501ffa0070c4f1b142b6d3f5e8467eb2775cd2cadcb31` | Distroless, `UID 10001`, `eyes-runner` + `jvm/go/dotnet/python` |
+| Платформа | `<registry-mirror>/yigitturdeiv/eyes-platform:0.2.4` | `sha256:c3eb52e2032e6a08704c190668cca8382bb6318e15349bb0686be2f76bb1e5da` | Distroless Native, `UID 10001`, без `sh`/JDK |
+| Веб-консоль | `<registry-mirror>/yigitturdeiv/eyes-console:0.2.4` | `sha256:9dc964a88062ae098f199a9b76b3315a63abf2348ebd570dfc93465c43b9486b` | Nginx unprivileged, `UID 101`, офлайн `/docs.html` |
+| Сканер и раннер | `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.4` | `sha256:0b32edcce633f054a2c033dde4b6ac457b39de19f2c1c0d998ae914de197246a` | Distroless, `UID 10001`, `eyes-runner` + `jvm/go/dotnet/python` |
 
 ---
 
@@ -59,11 +59,11 @@ helm upgrade --install eyes ./deploy/helm/eyes \
 ### 4. Войти в консоль и активировать ключ Ultra
 Откройте `https://<домен-eyes>`, войдите под `admin`, перейдите в **Настройки → Перейти в Ultra**, вставьте содержимое выданного `license.key` и нажмите **Активировать** (ключ сохраняется в PostgreSQL платформы для всех реплик; сам файл `license.key` в Git не коммитится).
 
-### 5. Подключить источники стендов и `eyes-scanner:0.2.3`
+### 5. Подключить источники стендов и `eyes-scanner:0.2.4`
 1. В **Подключения → Источники → Добавить подключение** подключите в read-only режиме **Kubernetes** (`стенд=namespace`), **Config Server**, **БД сервисов**, **Kafka**, **трассы**.
-2. Подключите сканирование кода из `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.3`:
-   - **Фоновое автосканирование JVM:** включите в **Подключения → Источники → Автосканирование** режим `Linux / VM`, выпустите ключ раннера и запустите 1 реплику `eyes-scanner:0.2.3 listen --parallel 2` в Kubernetes `Deployment` или Docker на ВМ (готовые шаблоны — в [`manifest-scanning.md`](manifest-scanning.md)).
-   - **Или шаг в CI/CD пайплайне:** выпустите `EYES_TOKEN` в **Манифесты из CI/CD** и вызывайте `eyes-scanner:0.2.3 publish` / `publish-build` (примеры — в [`ci/README.md`](ci/README.md)).
+2. Подключите сканирование кода из `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.4`:
+   - **Фоновое автосканирование JVM:** включите в **Подключения → Источники → Автосканирование** режим `Linux / VM`, выпустите ключ раннера и запустите 1 реплику `eyes-scanner:0.2.4 listen --parallel 2` в Kubernetes `Deployment` или Docker на ВМ (готовые шаблоны — в [`manifest-scanning.md`](manifest-scanning.md)).
+   - **Или шаг в CI/CD пайплайне:** выпустите `EYES_TOKEN` в **Манифесты из CI/CD** и вызывайте `eyes-scanner:0.2.4 publish` / `publish-build` (примеры — в [`ci/README.md`](ci/README.md)).
 
 ---
 

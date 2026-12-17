@@ -74,7 +74,7 @@ jq -n --arg service "$SERVICE" --arg image "$IMAGE" --arg imageDigest "$DIGEST" 
 ## Подготовка исполнителя
 
 1. Выберите способ поставки исполнителя:
-   - **Контейнер `eyes-scanner:0.2.3` из внутреннего OCI-реестра (рекомендуется):** distroless-образ (`USER 10001:10001`, без shell) уже содержит `eyes-runner`, нативный `eyes-reader-jvm` и подхват корпоративных CA из `/etc/eyes/ca`. Ставить Python и копировать бинарники в ОС не требуется.
+   - **Контейнер `eyes-scanner:0.2.4` из внутреннего OCI-реестра (рекомендуется):** distroless-образ (`USER 10001:10001`, без shell) уже содержит `eyes-runner`, нативный `eyes-reader-jvm` и подхват корпоративных CA из `/etc/eyes/ca`. Ставить Python и копировать бинарники в ОС не требуется.
    - **Bare-metal Linux / VM без контейнера:** установите Python 3.11+ и два исполняемых файла `/opt/eyes/bin/eyes-runner` и `/opt/eyes/bin/eyes-reader-jvm` из архива поставки (либо JVM-дистрибутив reader с Java 21 и его каталогом `lib`, указав полный путь к launcher в поле `reader`).
 2. Создайте защищённый файл источников (`sources`). Права на чтение предоставьте только пользователю раннера (в контейнере — UID/GID `10001` либо `fsGroup: 10001` в Kubernetes). Ключом в `registries` служит имя хоста из поля `image`, включая порт. Только явно перечисленные адреса и пути доступны раннеру.
 3. Выпустите ключ раннера в консоли и сохраните его сразу. Альтернатива для оператора — задать в окружении бэкенда секрет `EYES_SCAN_RUNNER_TOKEN`. Управление из консоли в таком случае отключено. Замена или отзыв выданного ключа отменяет старые задания в работе и возвращает их в очередь.
@@ -98,7 +98,7 @@ jq -n --arg service "$SERVICE" --arg image "$IMAGE" --arg imageDigest "$DIGEST" 
 }
 ```
 
-> **Поля `reader` и `workDir`:** по умолчанию `eyes-runner` ищет `eyes-reader-jvm` в своём же каталоге (`/opt/eyes/readers/eyes-reader-jvm` внутри контейнера `eyes-scanner`, `/opt/eyes/bin/eyes-reader-jvm` на bare-metal) и создаёт приватную рабочую папку `0700` в `/tmp/eyes-runner-<uid>`. В контейнере `eyes-scanner:0.2.3` **не задавайте** `"reader": "/opt/eyes/bin/eyes-reader-jvm"` и `"workDir": "/var/lib/eyes-runner"` — оставьте их по умолчанию (для bare-metal systemd со службой `eyes-cleanup.timer` добавьте `"workDir": "/var/lib/eyes-runner"`).
+> **Поля `reader` и `workDir`:** по умолчанию `eyes-runner` ищет `eyes-reader-jvm` в своём же каталоге (`/opt/eyes/readers/eyes-reader-jvm` внутри контейнера `eyes-scanner`, `/opt/eyes/bin/eyes-reader-jvm` на bare-metal) и создаёт приватную рабочую папку `0700` в `/tmp/eyes-runner-<uid>`. В контейнере `eyes-scanner:0.2.4` **не задавайте** `"reader": "/opt/eyes/bin/eyes-reader-jvm"` и `"workDir": "/var/lib/eyes-runner"` — оставьте их по умолчанию (для bare-metal systemd со службой `eyes-cleanup.timer` добавьте `"workDir": "/var/lib/eyes-runner"`).
 
 Если хранилище публичное, уберите `authorization`. Работают фиксированные заголовки `Basic` или `Bearer`. Выдачу краткоживущих токенов, внешние редиректы, нестандартные TLS-прокси и аутентификацию с challenge нужно согласовать с вашей инфраструктурой. TLS проверяется. HTTP разрешён только на `127.0.0.1` для тестов. В контейнере `eyes-scanner` корпоративные CA достаточно смонтировать в `/etc/eyes/ca` (`*.pem` / `*.crt`); на хосте их также можно передать через `SSL_CERT_FILE`.
 
@@ -122,7 +122,7 @@ sudo find /var/lib/eyes-runner -mindepth 1 -maxdepth 1 -type d -name 'eyes-scan-
 
 На Linux можно запустить `/opt/eyes/bin/eyes-runner cleanup --work-dir /var/lib/eyes-runner` от имени владельца закрытого каталога. Токен, исходники и доступ к сети не нужны. Команда не удаляет файлы работающих задач или каталоги без маркера.
 
-Для автоматической очистки после загрузки машины и затем каждые пять минут установите [eyes-cleanup.service](readers/ci/eyes-cleanup.service) и [eyes-cleanup.timer](readers/ci/eyes-cleanup.timer). В примере ниже они ставятся вместе с раннером. Для другого пути или пользователя Jenkins замените `User`, `Group`, `ReadWritePaths` и аргумент `--work-dir` в службе. Убедитесь, что `workDir` агента указывает на тот же постоянный каталог с правами 0700. Если он находится в домашнем каталоге, учтите ограничение `ProtectHome`. Проверить работу можно через `systemctl list-timers eyes-cleanup.timer` и `journalctl -u eyes-cleanup.service`. При отключённом диске или выключенной машине очистка ждёт восстановления.
+Для автоматической очистки после загрузки машины и затем каждые пять минут установите [eyes-cleanup.service](../ci/eyes-cleanup.service) и [eyes-cleanup.timer](../ci/eyes-cleanup.timer). В примере ниже они ставятся вместе с раннером. Для другого пути или пользователя Jenkins замените `User`, `Group`, `ReadWritePaths` и аргумент `--work-dir` в службе. Убедитесь, что `workDir` агента указывает на тот же постоянный каталог с правами 0700. Если он находится в домашнем каталоге, учтите ограничение `ProtectHome`. Проверить работу можно через `systemctl list-timers eyes-cleanup.timer` и `journalctl -u eyes-cleanup.service`. При отключённом диске или выключенной машине очистка ждёт восстановления.
 
 ### Контейнер `eyes-scanner` (Docker на ВМ или Kubernetes Deployment)
 
@@ -139,7 +139,7 @@ docker run -d --name eyes-runner --restart unless-stopped \
   -v /etc/eyes/sources.json:/etc/eyes/sources:ro \
   -e EYES_PLATFORM_URL="https://eyes.example.org/platform" \
   -e EYES_RUNNER_TOKEN="<ключ-раннера-из-консоли>" \
-  registry-mirror.example.org/eyes/eyes-scanner:0.2.3 \
+  registry-mirror.example.org/eyes/eyes-scanner:0.2.4 \
   listen --parallel 2
 ```
 
@@ -224,7 +224,7 @@ spec:
 
 ### Linux / VM (bare-metal systemd из архива)
 
-Создайте системного пользователя и группу `eyes-runner`. Положите [unit systemd](readers/ci/eyes-runner.service) в `/etc/systemd/system/eyes-runner.service`, ключ и файл источников — в `/etc/eyes/runner-token` и `/etc/eyes/sources`. В unit задайте `EYES_PLATFORM_URL`. Через консольный reverse proxy это обычно `https://eyes.example.org/platform`, напрямую — базовый адрес бэкенда без `/api/platform`. Служба создаёт закрытый каталог `/var/lib/eyes-runner` для `workDir` из примера.
+Создайте системного пользователя и группу `eyes-runner`. Положите [unit systemd](../ci/eyes-runner.service) в `/etc/systemd/system/eyes-runner.service`, ключ и файл источников — в `/etc/eyes/runner-token` и `/etc/eyes/sources`. В unit задайте `EYES_PLATFORM_URL`. Через консольный reverse proxy это обычно `https://eyes.example.org/platform`, напрямую — базовый адрес бэкенда без `/api/platform`. Служба создаёт закрытый каталог `/var/lib/eyes-runner` для `workDir` из примера.
 
 Для нативного комплекта Linux выполните из корня распакованной поставки следующие команды. Подготовьте отдельно защищённые файлы `/secure/eyes/runner-token` и `/secure/eyes/sources`. В первом хранится ключ из консоли, во втором — JSON из примера выше с адресом вашего реестра. Если служба уже настроена, сохраните действующие параметры и меняйте только нужные файлы.
 
@@ -258,7 +258,7 @@ sudo journalctl -u eyes-runner -f
 
 ### Jenkins
 
-Создайте одну параметризованную Pipeline job по [Jenkinsfile.scan](readers/ci/Jenkinsfile.scan). Сразу объявите строковый параметр DISPATCH_ID, укажите метку агента и адрес Eyes. В Jenkins Credentials положите ключ раннера как Secret text и файл источников как Secret file. Проверьте соответствие идентификаторов в Jenkinsfile. Не запускайте на этом же агенте недоверенные сборки. Если на агенте доступен Docker и образ `eyes-scanner:0.2.3` в корпоративном зеркале, вместо `/opt/eyes/bin/eyes-runner` можно вызывать контейнер:
+Создайте одну параметризованную Pipeline job по [Jenkinsfile.scan](../ci/Jenkinsfile.scan). Сразу объявите строковый параметр DISPATCH_ID, укажите метку агента и адрес Eyes. В Jenkins Credentials положите ключ раннера как Secret text и файл источников как Secret file. Проверьте соответствие идентификаторов в Jenkinsfile. Не запускайте на этом же агенте недоверенные сборки. Если на агенте доступен Docker и образ `eyes-scanner:0.2.4` в корпоративном зеркале, вместо `/opt/eyes/bin/eyes-runner` можно вызывать контейнер:
 
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=2g,mode=1777 \
@@ -266,7 +266,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=2g,mode
   -v "$EYES_SOURCE_CREDENTIALS:/etc/eyes/sources:ro" \
   -e EYES_PLATFORM_URL="$EYES_PLATFORM_URL" \
   -e EYES_RUNNER_TOKEN="$EYES_RUNNER_TOKEN" \
-  registry-mirror.example.org/eyes/eyes-scanner:0.2.3 \
+  registry-mirror.example.org/eyes/eyes-scanner:0.2.4 \
   drain --dispatch-id "$DISPATCH_ID" --parallel 4
 ```
 
