@@ -1,6 +1,6 @@
 # Публикация манифеста на выкладке (Jenkins, Ansible, GitLab CI)
 
-Для уже запущенных версий без манифеста и новых образов сразу после публикации см. [Автосканирование через Jenkins или Linux / VM](../docs/manifest-scanning.md). Для каждого сценария исполнитель выбирается отдельно.
+Для уже запущенных версий без манифеста и новых образов сразу после публикации см. [Автосканирование через Jenkins или Linux / VM](../manifest-scanning.md). Для каждого сценария исполнитель выбирается отдельно.
 
 Читатель кода запускается **без внедрения плагинов, библиотек и агентов в репозитории сервисов** и **без блокирующих проверок на Merge/Pull Request**.
 
@@ -8,7 +8,7 @@
 
 ## 0. Запуск через OCI-контейнер `eyes-scanner` (без установки бинарников на агент)
 
-Если образ `eyes-scanner:0.2.4` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
+Если образ `eyes-scanner:0.2.6` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
 
 ```bash
 # Публикация манифеста сервиса за стендом (автодетект .jar / .dll / go.mod / pyproject.toml):
@@ -16,7 +16,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN="$EYES_TOKEN" \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.4 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.6 \
   publish --input /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
     --environment test1
@@ -26,7 +26,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN="$EYES_TOKEN" \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.4 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.6 \
   publish-build \
     --jar /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
@@ -124,7 +124,7 @@ eyes-publish:
 * **JVM (Spring Boot / Quarkus / Micronaut):** `EYES_READER_ARGV_JSON: '["eyes-reader-jvm"]'`, `EYES_SCAN_ARGS_JSON: '["--jar","build/libs/app.jar"]'`.
 * **Python:** `EYES_READER_ARGV_JSON: '["python3","-m","eyes_reader_python"]'`, `EYES_SCAN_ARGS_JSON: '["--project","."]'`.
 * **Go:** `EYES_READER_ARGV_JSON: '["eyes-reader-go"]'`, `EYES_SCAN_ARGS_JSON: '["--project",".","--service","orders","--version","1.4.0"]'`.
-* **TypeScript / React:** `EYES_READER_ARGV_JSON: '["eyes-reader-typescript"]'`, `EYES_SCAN_ARGS_JSON: '["--project","tsconfig.json","--service","web-console","--version","1.4.0","--service-kind","frontend","--frontend-actions","eyes-actions.json"]'`. `--service-kind frontend` даёт карточку веб-приложения. `--frontend-actions` добавляет именованные действия с переходом к цепочке вызовов. [Формат файла действий](../readers/typescript/README.md).
+* **TypeScript / React:** `EYES_READER_ARGV_JSON: '["eyes-reader-typescript"]'`, `EYES_SCAN_ARGS_JSON: '["--project","tsconfig.json","--service","web-console","--version","1.4.0","--service-kind","frontend","--frontend-actions","eyes-actions.json"]'`. `--service-kind frontend` даёт карточку веб-приложения. `--frontend-actions` добавляет именованные действия с переходом к цепочке вызовов.
 * **.NET:** `EYES_READER_ARGV_JSON: '["eyes-reader-dotnet"]'`, `EYES_SCAN_ARGS_JSON: '["--assembly","publish/Orders.dll","--service","orders","--version","1.4.0"]'`.
 * **Сервис без читателя (`eyes.yaml`):** `EYES_READER_ARGV_JSON: '["eyes-reader-jvm"]'`, `EYES_SCAN_ARGS_JSON: '["--declared","eyes.yaml"]'`.
 

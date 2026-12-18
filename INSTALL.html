@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Eyes 0.2.4 — Офлайн-конфигуратор установки</title>
+  <title>Eyes 0.2.6 — Офлайн-конфигуратор установки</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -208,7 +208,7 @@
         </div>
         <div>
           <div class="title-row">
-            <h1 id="pageTitle">Установка Eyes 0.2.4</h1>
+            <h1 id="pageTitle">Установка Eyes 0.2.6</h1>
             <span class="pill" id="platformBadge">linux/amd64 · offline</span>
           </div>
           <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
@@ -635,7 +635,7 @@
 
   <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
   <script>
-    const VERSION = '0.2.4'.startsWith('{{') ? '0.2.4' : '0.2.4';
+    const VERSION = '0.2.6'.startsWith('{{') ? '0.2.6' : '0.2.6';
     const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
 
     document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
@@ -1256,7 +1256,8 @@
       lines.push('• Исполнитель → Eyes и реестр по HTTPS. Разрешите pull только нужных репозиториев.',
         `  Вариант в контейнере (без установки Python на хост): образ <реестр>/eyes-scanner:${VERSION} (аргумент listen или drain; CA смонтируйте в /etc/eyes/ca, в sources не указывайте reader и workDir).`,
         '  Вариант bare-metal из архива: установите Python 3.11+, readers/eyes-runner и readers/eyes-reader-jvm в /opt/eyes/bin/.',
-        '  В файле источников укажите разрешённые репозитории и путь к готовому JAR. См. manifest-scanning.md.',
+        '  В sources укажите URL реестра и список repositories. Для образа 0.2.4 и старше проверьте jarPath (по умолчанию app/service.jar); 0.2.5 находит JAR по ENTRYPOINT/CMD.',
+        '  Обновлённый раннер определяет JAR или распакованные классы по команде запуска. См. manifest-scanning.md.',
         '', 'ПОСЛЕ ПЕРВОГО ВХОДА', ...standCheck, '',
         '1. Откройте Подключения → Источники → Автосканирование → Настроить.',
         ...(runtime ? ['   Сохраните подключение Kubernetes и дождитесь первого чтения Pod и imageID.'] : []),
@@ -1264,25 +1265,30 @@
         '3. Выпустите ключ раннера и сохраните его в защищённом хранилище исполнителя.',
         '   EYES_PLATFORM_URL=' + base);
       if (uses(p, 'VM')) lines.push(
-        `   Контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:${VERSION} с командой listen --parallel 2,`,
-        '   переменными EYES_PLATFORM_URL и EYES_RUNNER_TOKEN, файлом источников в /etc/eyes/sources и CA в /etc/eyes/ca.',
+        `   Контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:${VERSION} с командой listen --parallel ${p.parallelism},`,
+        '   переменной EYES_PLATFORM_URL. Смонтируйте ключ в /etc/eyes/runner-token, sources в /etc/eyes/sources и CA в /etc/eyes/ca только для чтения.',
         '   Bare-metal Linux / VM — создайте пользователя и группу eyes-runner. Установите readers/ci/eyes-runner.service',
         '   в /etc/systemd/system/, задайте в нём EYES_PLATFORM_URL. Файлы /etc/eyes/runner-token и /etc/eyes/sources',
         '   должны быть доступны только администратору службы. Выполните sudo systemctl daemon-reload',
-        '   и sudo systemctl enable --now eyes-runner. Раннер сам ждёт задания по исходящему HTTPS.',
+        '   и sudo systemctl enable --now eyes-runner. Проверьте sudo journalctl -u eyes-runner -n 30.',
+        '   После замены ключа или sources выполните sudo systemctl restart eyes-runner.',
         '   Для очистки после аварии без запуска раннера установите readers/ci/eyes-cleanup.service и',
         '   readers/ci/eyes-cleanup.timer в /etc/systemd/system/. Сверьте пользователя и путь workDir',
         '   в службе очистки с настройками раннера. Права на каталог — 0700. Затем выполните',
         '   sudo systemctl daemon-reload && sudo systemctl enable --now eyes-cleanup.timer',
         '   Проверьте расписание командой systemctl list-timers eyes-cleanup.timer.');
       if (uses(p, 'JENKINS')) lines.push('   Jenkins — создайте одну Pipeline job по readers/ci/Jenkinsfile.scan. Задайте DISPATCH_ID типа String,',
-        '   адрес Eyes, метку агента и Credentials. Расписание не требуется.');
-      lines.push('4. Проверьте оба режима, фильтры и общий лимит. Нажмите «Сохранить».');
+        '   адрес Eyes и метку выделенного агента. В Credentials положите ключ раннера в eyes-claim-team-a (Secret text),',
+        '   файл sources в eyes-registry-team-a-readonly (Secret file). Сверьте ID с Jenkinsfile.',
+        '   Расписание не требуется. Eyes вызывает джобу при наличии работы. Агент выполняет drain с DISPATCH_ID.');
+      lines.push('4. Проверьте оба режима, фильтры и общий лимит. Для первой проверки ограничьте сбор одним сервисом и одним потоком.',
+        ...(runtime ? ['   Укажите один стенд. Фильтр стендов действует только для Kubernetes.'] : []),
+        '   Нажмите «Сохранить».');
       if (builds) lines.push('5. После push отправьте POST ' + base + '/api/platform/scans/builds',
         '   Authorization: Bearer <ключ уведомлений>   Content-Type: application/json',
         '   {"service":"orders","image":"registry.example.org/shop/orders:dev","imageDigest":"sha256:<64 hex>"}',
         '   Передайте настоящий digest платформенного образа. HTTP 202 означает приём события. Дождитесь «Готово» в журнале.');
-      if (runtime) lines.push('• В «Настройки → Автосканирование» дождитесь первого полного чтения Kubernetes. Проверьте каждый стенд отдельно.',
+      if (runtime) lines.push('• В «Подключения → Источники → Автосканирование» дождитесь первого полного чтения Kubernetes. Проверьте каждый стенд отдельно.',
         '• Нажмите индикатор на текущей карте. Дробь показывает готовые сервисы. В строке «Сборки» при обновлении могут быть две версии одного сервиса.',
         '• Сверьте digest с imageID готового пода. Новый digest без манифеста попадёт в очередь даже при пропуске события.');
       else lines.push('• Пропущенное уведомление не восстанавливается при выкладке, пока сбор на стендах выключен.');

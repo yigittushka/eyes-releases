@@ -13,7 +13,10 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath
+import posixpath
+import random
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -22,11 +25,33 @@ import tempfile
 import time
 from urllib import error, parse, request
 import uuid
+import zipfile
 
 MIB = 1024 * 1024
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 REPO = re.compile(r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*")
 ACCEPT = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
+LAYOUTS = ("auto", "jar", "classpath")
+# Image labels that commonly carry the source of a build. A registry entry can replace each list.
+LABELS = {
+    "commit": ["org.opencontainers.image.revision", "org.label-schema.vcs-ref", "source.commit", "vcs-ref",
+               "git.commit", "git-commit", "commit"],
+    "repository": ["org.opencontainers.image.source", "org.label-schema.vcs-url", "source.repository", "vcs-url",
+                   "git.url", "repository"],
+    "version": ["org.opencontainers.image.version", "org.label-schema.version", "version"],
+}
+LABEL_VALUE = {
+    "commit": re.compile(r"[0-9a-fA-F]{7,64}"),
+    "repository": re.compile(r"[A-Za-z0-9+.:/@_~%-]{3,512}"),
+    "version": re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}"),
+}
+SHELLS = {"sh", "bash", "ash", "dash"}
+CLASSPATH_FLAGS = {"-cp", "-classpath", "--class-path"}
+# java options whose value is the next argument; the main class comes after them.
+VALUE_FLAGS = {"-p", "--module-path", "--upgrade-module-path", "--add-modules", "--add-opens", "--add-exports",
+               "--add-reads", "--patch-module", "--limit-modules"}
+VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 
 class Failure(Exception):
@@ -39,8 +64,11 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 
 def origin(value):
+    if not isinstance(value, str) or re.search(r"[\s\\\x00-\x1f]", value):
+        raise Failure("SOURCE")
     u = parse.urlsplit(value)
     if (not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment
+            or u.port == 0
             or not (u.scheme == "https" or (u.scheme == "http" and u.hostname == "127.0.0.1"))):
         raise Failure("SOURCE")
     return value.rstrip("/")
@@ -121,21 +149,248 @@ def read_layer(blob, target, output, cap):
         return found
 
 
-def artifact(job, config, work):
+def image_reference(job):
+    """Digest, registry host, repository path and tag of a job's image. The tag is a hint only: the digest pins the content."""
     digest = job["imageDigest"]
-    if not DIGEST.fullmatch(digest) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}", job["service"]):
+    if not DIGEST.fullmatch(digest) or not SERVICE.fullmatch(job["service"]):
         raise Failure("INVALID")
     image = job["image"].split("@")[0]
-    registry, _, repo = image.partition("/")
-    repo = repo.split(":")[0]
+    registry, _, path = image.partition("/")
+    repo, _, tag = path.partition(":")
+    return digest, registry, repo, tag
+
+
+def expand(value, env):
+    """Image ENV only. A variable the image does not define is left to the operator: fail rather than guess."""
+    def replace(match):
+        name = match.group(1) or match.group(2)
+        if name not in env:
+            raise Failure("UNSUPPORTED")
+        return env[name]
+    return VARIABLE.sub(replace, value)
+
+
+def launch(image_config):
+    """How the image starts Java, read from its config (ENTRYPOINT, CMD, WORKDIR, ENV, LABEL). Never executed."""
+    cfg = image_config.get("config") if isinstance(image_config, dict) else None
+    cfg = cfg if isinstance(cfg, dict) else {}
+    env = {}
+    for item in cfg.get("Env") or []:
+        if isinstance(item, str) and "=" in item:
+            name, _, value = item.partition("=")
+            env[name] = value
+    labels = cfg.get("Labels") if isinstance(cfg.get("Labels"), dict) else {}
+    workdir = cfg.get("WorkingDir") if isinstance(cfg.get("WorkingDir"), str) and cfg.get("WorkingDir") else "/"
+    tokens = [t for t in (cfg.get("Entrypoint") or []) + (cfg.get("Cmd") or []) if isinstance(t, str)]
+    if len(tokens) >= 3 and PurePosixPath(tokens[0]).name in SHELLS and re.fullmatch(r"-[a-z]*c[a-z]*", tokens[1]):
+        try:
+            tokens = shlex.split(tokens[2]) + tokens[3:]
+        except ValueError:
+            tokens = []
+    plan = {"workdir": workdir, "env": env, "labels": labels, "jar": None, "classpath": None, "main": None}
+    java = next((i for i, token in enumerate(tokens) if PurePosixPath(token).name == "java"), None)
+    if java is not None:
+        args, i = tokens[java + 1:], 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "-jar":
+                plan["jar"] = args[i + 1] if i + 1 < len(args) else None
+                break
+            if arg in CLASSPATH_FLAGS:
+                plan["classpath"] = args[i + 1] if i + 1 < len(args) else None
+                i += 2
+                continue
+            if arg.startswith("--class-path="):
+                plan["classpath"] = arg.partition("=")[2]
+            elif arg in VALUE_FLAGS:
+                i += 1
+            elif arg in ("-m", "--module") or arg.startswith("--module="):
+                break
+            elif not arg.startswith(("-", "$")):
+                plan["main"] = arg
+                break
+            i += 1
+    if plan["jar"] is None and plan["classpath"] is None and env.get("CLASSPATH"):
+        plan["classpath"] = env["CLASSPATH"]
+    return plan
+
+
+def image_path(path, workdir):
+    """An absolute image path as a relative archive path, resolved against WORKDIR. Never outside the image root."""
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise Failure("UNSUPPORTED")
+    root = workdir if workdir.startswith("/") else "/" + workdir
+    relative = posixpath.normpath(posixpath.join(root, path)).lstrip("/")
+    if not relative or relative == "." or ".." in PurePosixPath(relative).parts:
+        raise Failure("UNSUPPORTED")
+    return PurePosixPath(relative)
+
+
+def classpath_roots(entries, workdir, env):
+    """Java classpath semantics: dir/* is every jar of dir, a .jar is one library, anything else a directory of classes."""
+    roots = []
+    for raw in entries:
+        entry = expand(raw.strip(), env) if isinstance(raw, str) else ""
+        if not entry:
+            continue
+        if entry == "*" or entry.endswith("/*"):
+            roots.append(("jars", image_path(entry[:-1] or ".", workdir)))
+        elif entry.lower().endswith((".jar", ".zip")):
+            roots.append(("jar", image_path(entry, workdir)))
+        else:
+            roots.append(("dir", image_path(entry, workdir)))
+    if not roots or len(roots) > 64:
+        raise Failure("UNSUPPORTED")
+    return roots
+
+
+class Tree:
+    """The union of image layers under the classpath roots, upper layers first, honouring whiteouts.
+    Only regular files under the roots are written; links, devices and paths outside are skipped or refused."""
+
+    def __init__(self, roots, dest, budget):
+        self.roots, self.dest, self.budget = roots, dest, budget
+        self.seen, self.leaves, self.hidden, self.opaque = set(), set(), set(), set()
+        self.files = 0
+
+    def wanted(self, path):
+        for kind, root in self.roots:
+            if (kind == "dir" and root in path.parents or kind == "jar" and path == root
+                    or kind == "jars" and path.parent == root and path.suffix.lower() == ".jar"):
+                return True
+        return False
+
+    def spans_root(self, path):
+        return any(path in root.parents or kind != "jar" and path == root for kind, root in self.roots)
+
+    def masked(self, path):
+        return (any(p in self.hidden for p in (path, *path.parents)) or any(p in self.opaque for p in path.parents)
+                or any(p in self.leaves for p in path.parents))
+
+    def read(self, blob, cap):
+        hidden, opaque = set(), set()
+        with blob.open("rb") as src:
+            magic = src.read(4)
+            src.seek(0)
+            if magic == b"\x28\xb5\x2f\xfd":
+                raise Failure("UNSUPPORTED")
+            stream = gzip.GzipFile(fileobj=src) if magic[:2] == b"\x1f\x8b" else src
+            with tarfile.open(fileobj=LimitedReader(stream, cap * 4), mode="r|") as archive:
+                for index, item in enumerate(archive):
+                    if index > 100000:
+                        raise Failure("INVALID")
+                    path = PurePosixPath(item.name)
+                    if path.is_absolute() or ".." in path.parts:
+                        raise Failure("INVALID")
+                    if path.name == ".wh..wh..opq":
+                        opaque.add(path.parent)
+                        continue
+                    if path.name.startswith(".wh."):
+                        hidden.add(path.parent / path.name[4:])
+                        continue
+                    if not path.parts or path in self.seen or self.masked(path):
+                        continue
+                    if item.isdir():
+                        continue
+                    if self.spans_root(path):
+                        # A link in place of a classpath directory points somewhere this reader does not follow.
+                        raise Failure("UNSUPPORTED")
+                    if not self.wanted(path):
+                        continue
+                    self.seen.add(path)
+                    self.leaves.add(path)
+                    if not item.isreg():
+                        raise Failure("UNSUPPORTED")
+                    if item.issparse() or not 0 <= item.size <= self.budget:
+                        raise Failure("INVALID")
+                    self.files += 1
+                    if self.files > 200000:
+                        raise Failure("INVALID")
+                    target = self.dest.joinpath(*path.parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.extractfile(item) as data, target.open("xb") as out:
+                        copy_checked(data, out, max(item.size, 1))
+                    self.budget -= item.size
+        self.hidden |= hidden
+        self.opaque |= opaque
+
+    def inputs(self):
+        """Directories of classes and library jars in classpath order. An unpacked Spring Boot or WAR layout inside a
+        classpath directory is read as BOOT-INF/WEB-INF classes and lib."""
+        classes, libraries = [], []
+        for kind, root in self.roots:
+            base = self.dest.joinpath(*root.parts)
+            if kind == "dir":
+                nested = next((base / n for n in ("BOOT-INF", "WEB-INF") if (base / n / "classes").is_dir()
+                               or (base / n / "lib").is_dir()), None)
+                if nested:
+                    if (nested / "classes").is_dir():
+                        classes.append(nested / "classes")
+                    if (nested / "lib").is_dir():
+                        libraries += sorted(p for p in (nested / "lib").iterdir() if p.is_file() and p.suffix.lower() == ".jar")
+                elif base.is_dir() and any(p.is_file() for p in base.rglob("*")):
+                    classes.append(base)
+            elif kind == "jars":
+                if base.is_dir():
+                    libraries += sorted(p for p in base.iterdir() if p.is_file() and p.suffix.lower() == ".jar")
+            elif base.is_file():
+                libraries.append(base)
+        if any(":" in str(p) for p in libraries):
+            raise Failure("UNSUPPORTED")
+        return classes, libraries
+
+
+def registry_bases(src, tag):
+    """Where to read the image: routes matching the tag first (for example separate release and snapshot
+    repositories behind one image host), then the registry URL. Each route may carry its own authorization."""
+    bases = []
+    default = origin(src["url"])
+    default_auth = src.get("authorization", "")
+    for route in src.get("routes", []):
+        if route.get("tag") is None or tag and re.search(route["tag"], tag):
+            url = origin(route["url"])
+            # A tag can choose a repository, but cannot expand a credential's scope.
+            inherited = default_auth if parse.urlsplit(url)[:2] == parse.urlsplit(default)[:2] else ""
+            bases.append((url, route.get("authorization", inherited)))
+    bases.append((default, default_auth))
+    return list(dict.fromkeys(bases))
+
+
+def label(labels, names, kind):
+    for name in names:
+        value = labels.get(name)
+        if isinstance(value, str) and LABEL_VALUE[kind].fullmatch(value.strip()):
+            # Labels are image data. Never put embedded credentials on the reader command line.
+            if kind == "repository" and "@" in value and not re.fullmatch(r"(?:ssh://)?git@[^@]+", value.strip()):
+                continue
+            return value.strip()
+    return None
+
+
+def download(base, auth, layer, blob, cap):
+    sha = layer.get("digest", "") if isinstance(layer, dict) else ""
+    size = layer.get("size") if isinstance(layer, dict) else None
+    if not DIGEST.fullmatch(sha) or type(size) is not int or not 0 < size <= cap or "urls" in layer:
+        raise Failure("INVALID")
+    with open_url(base + "/blobs/" + sha, auth, accept="application/octet-stream") as response, blob.open("xb") as dst:
+        copy_checked(response, dst, cap, sha)
+    if blob.stat().st_size != size:
+        raise Failure("INVALID")
+
+
+def artifact(job, config, work):
+    """What the reader needs from the image: a jar, or directories of classes with library jars, plus the image
+    labels. The layout is taken from the operator's settings, else from how the image starts Java."""
+    digest, registry, repo, tag = image_reference(job)
     src = config["registries"].get(registry)
     if not src or not REPO.fullmatch(repo) or not any(repo == x or repo.startswith(x + "/") for x in src["repositories"]):
         raise Failure("SOURCE")
     cap = int(config.get("maxMiB", 512)) * MIB
-    auth = src.get("authorization", "")
     out = work / "app.jar"
+    result = {"jar": None, "classes": [], "libraries": [], "labels": {}, "tag": tag, "digest": digest}
     # Optional operator-maintained Artifactory layout. Fail closed on an inconsistent binding.
     if "artifacts" in src:
+        auth = src.get("authorization", "")
         base = origin(src["artifacts"]) + "/" + repo + "/" + digest[7:]
         with open_url(base + "/artifact.json", auth) as response:
             record = json.loads(response.read(65537))
@@ -144,38 +399,123 @@ def artifact(job, config, work):
             raise Failure("INVALID")
         with open_url(base + "/app.jar", auth) as response, out.open("xb") as dst:
             copy_checked(response, dst, cap, record["jarDigest"])
-        return out
-    base = origin(src["url"]) + "/v2/" + repo
-    manifest = io.BytesIO()
-    with open_url(base + "/manifests/" + digest, auth, accept=ACCEPT) as response:
-        copy_checked(response, manifest, 4 * MIB, digest)
-    doc = json.loads(manifest.getvalue())
+        return {**result, "jar": out}
+    manifest = base = auth = None
+    for origin_url, auth in registry_bases(src, tag):
+        buffer = io.BytesIO()
+        try:
+            with open_url(origin_url + "/v2/" + repo + "/manifests/" + digest, auth, accept=ACCEPT) as response:
+                copy_checked(response, buffer, 4 * MIB, digest)
+        except error.HTTPError as err:
+            if err.code == 404:
+                continue
+            raise
+        manifest, base = buffer.getvalue(), origin_url + "/v2/" + repo
+        break
+    if manifest is None:
+        raise Failure("MISSING")
+    doc = json.loads(manifest)
     if doc.get("schemaVersion") != 2 or not doc.get("layers") or len(doc["layers"]) > 128:
         raise Failure("UNSUPPORTED")
-    target = src.get("paths", {}).get(job["service"], src.get("jarPath", "app/service.jar"))
+    image_config = {}
+    reference = doc.get("config")
+    if isinstance(reference, dict) and DIGEST.fullmatch(reference.get("digest", "")):
+        buffer = io.BytesIO()
+        with open_url(base + "/blobs/" + reference["digest"], auth, accept="application/octet-stream") as response:
+            copy_checked(response, buffer, 4 * MIB, reference["digest"])
+        image_config = json.loads(buffer.getvalue())
+    plan = launch(image_config)
+    names = {kind: src.get("labels", {}).get(kind, defaults) for kind, defaults in LABELS.items()}
+    result["labels"] = {kind: value for kind in LABELS if (value := label(plan["labels"], names[kind], kind))}
+
+    layout = src.get("layout", "auto")
+    explicit = src.get("paths", {}).get(job["service"]) or src.get("jarPath")
+    roots = target = None
+    if layout == "jar" or layout == "auto" and explicit:
+        target = explicit or "app/service.jar"
+    elif src.get("classpath"):
+        declared = src["classpath"]
+        workdir = declared.get("workdir") or plan["workdir"]
+        roots = classpath_roots(declared["entries"], workdir, plan["env"])
+    elif layout == "auto" and plan["jar"]:
+        target = str(image_path(expand(plan["jar"], plan["env"]), plan["workdir"]))
+    elif plan["classpath"]:
+        roots = classpath_roots(expand(plan["classpath"], plan["env"]).split(":"), plan["workdir"], plan["env"])
+    elif layout == "classpath":
+        raise Failure("UNSUPPORTED")
+    else:
+        target = "app/service.jar"
+
     blob = work / "layer"
-    for layer in reversed(doc["layers"]):
-        sha = layer["digest"]
-        if not DIGEST.fullmatch(sha) or not 0 < layer["size"] <= cap or "urls" in layer:
-            raise Failure("INVALID")
-        with open_url(base + "/blobs/" + sha, auth, accept="application/octet-stream") as response, blob.open("xb") as dst:
-            copy_checked(response, dst, cap, sha)
-        if blob.stat().st_size != layer["size"]:
-            raise Failure("INVALID")
-        if read_layer(blob, target, out, cap):
+    if target is not None:
+        for layer in reversed(doc["layers"]):
+            download(base, auth, layer, blob, cap)
+            found = read_layer(blob, target, out, cap)
             blob.unlink()
-            return out
+            if found:
+                return {**result, "jar": out}
+        raise Failure("MISSING")
+    tree = Tree(roots, work / "image", cap)
+    for layer in reversed(doc["layers"]):
+        download(base, auth, layer, blob, cap)
+        tree.read(blob, cap)
         blob.unlink()
-    raise Failure("MISSING")
+    directories, libraries = tree.inputs()
+    if any(p.is_file() for directory in directories for p in directory.rglob("*.class")):
+        return {**result, "classes": directories, "libraries": libraries}
+    # Classes packed as a jar on the classpath (-cp app.jar:lib/* Main): the first named jar is the application.
+    named = next((tree.dest.joinpath(*root.parts) for kind, root in roots if kind == "jar"), None)
+    if named is None or not named.is_file():
+        raise Failure("MISSING")
+    return {**result, "jar": named, "resources": directories, "libraries": [p for p in libraries if p != named]}
+
+
+def jar_version(path):
+    """Implementation-Version of a jar's manifest, read without unpacking the archive."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo("META-INF/MANIFEST.MF")
+            if info.file_size > MIB:
+                return None
+            text = archive.read(info).decode("utf-8", "replace")
+    except (KeyError, OSError, zipfile.BadZipFile):
+        return None
+    for line in text.splitlines():
+        if line.startswith("Implementation-Version:"):
+            return line.partition(":")[2].strip() or None
+    return None
+
+
+def reader_arguments(job, found, result):
+    """The reader reads either a jar or directories of classes. A version not written in the jar comes from the
+    image label, then the image tag, then the digest."""
+    labels = found["labels"]
+    args = ["scan", "--service", job["service"], "--out", str(result)]
+    if found["jar"]:
+        args += ["--jar", str(found["jar"])]
+    for directory in found["classes"]:
+        args += ["--classes", str(directory), "--resources", str(directory)]
+    for directory in found.get("resources", []):
+        args += ["--resources", str(directory)]
+    if found["libraries"]:
+        args += ["--classpath", ":".join(str(p) for p in found["libraries"])]
+    if not found["jar"] or not jar_version(found["jar"]):
+        tag = found["tag"] if LABEL_VALUE["version"].fullmatch(found["tag"] or "") else None
+        args += ["--version", labels.get("version") or tag or "sha256-" + found["digest"][7:19]]
+    if labels.get("commit"):
+        args += ["--commit", labels["commit"]]
+    if labels.get("repository"):
+        args += ["--repository", labels["repository"]]
+    return args
 
 
 def scan(job, config, work, lock=None):
-    jar = artifact(job, config, work)
+    found = artifact(job, config, work)
     reader = Path(config.get("reader", str(Path(__file__).resolve().with_name("eyes-reader-jvm")))).resolve()
     result = work / "manifest.json"
     env = {k: os.environ[k] for k in ("PATH", "JAVA_HOME") if k in os.environ}
     env.update(HOME=str(work), TMPDIR=str(work), JAVA_OPTS=config.get("javaOpts", "-Xmx384m -XX:ActiveProcessorCount=2"))
-    subprocess.run([str(reader), "scan", "--jar", str(jar), "--service", job["service"], "--out", str(result)],
+    subprocess.run([str(reader), *reader_arguments(job, found, result)],
                    env=env, cwd=work, check=True, pass_fds=() if lock is None else (lock,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
     if result.stat().st_size > 4 * MIB or json.loads(result.read_bytes())["service"]["name"] != job["service"]:
@@ -270,32 +610,140 @@ def recover_workspaces(root, strict=False):
 
 def default_work_dir():
     # Keep recovery within a private directory even if TMPDIR is shared.
-    path = Path(tempfile.gettempdir()) / f"eyes-runner-{os.geteuid()}"
-    path.mkdir(mode=0o700, exist_ok=True)
+    if state := os.getenv("STATE_DIRECTORY"):
+        path = Path(state)
+    else:
+        path = Path(tempfile.gettempdir()) / f"eyes-runner-{os.geteuid()}"
+        path.mkdir(mode=0o700, exist_ok=True)
+    private_dir(path)
+    return str(path)
+
+
+def private_dir(path):
+    if not path.is_absolute():
+        raise ValueError("work directory must be absolute")
     meta = path.lstat()
     if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
         raise PermissionError("Set workDir to a private directory owned by the runner")
-    return str(path)
+
+
+class ConfigurationError(Exception):
+    """Only static field names and remedies may appear in an operator log."""
+
+
+def validate_sources(config):
+    if not isinstance(config, dict) or not isinstance(config.get("registries"), dict) or not config["registries"]:
+        raise ConfigurationError("sources.registries must list at least one registry")
+    if type(config.get("maxMiB", 512)) is not int or config.get("maxMiB", 512) <= 0:
+        raise ConfigurationError("sources.maxMiB must be a positive integer")
+    for name, src in config["registries"].items():
+        if not isinstance(src, dict) or not name or "/" in name:
+            raise ConfigurationError("sources.registries keys must match image hosts, including port")
+        repos = src.get("repositories")
+        if not isinstance(repos, list) or not repos or not all(isinstance(r, str) and REPO.fullmatch(r) for r in repos):
+            raise ConfigurationError("repositories must be a nonempty array of repository paths")
+        try:
+            origin("https://" + name)
+            origin(src.get("artifacts", src.get("url")))
+        except (Failure, ValueError):
+            raise ConfigurationError("check registry host and HTTPS url or artifacts URL") from None
+        auth = src.get("authorization", "")
+        if not isinstance(auth, str) or not auth.isascii() or "\n" in auth or "\r" in auth:
+            raise ConfigurationError("check registry authorization header")
+        paths = src.get("paths", {})
+        if not isinstance(paths, dict):
+            raise ConfigurationError("paths must map service names to relative JAR paths")
+        for target in [src.get("jarPath", "app/service.jar"), *paths.values()]:
+            if not isinstance(target, str) or any(part in ("", ".", "..") for part in target.split("/")):
+                raise ConfigurationError("use relative JAR paths like app/service.jar in jarPath and paths")
+        if src.get("layout", "auto") not in LAYOUTS:
+            raise ConfigurationError("layout must be auto, jar or classpath")
+        declared = src.get("classpath")
+        if declared is not None:
+            entries = declared.get("entries") if isinstance(declared, dict) else None
+            workdir = declared.get("workdir", "/") if isinstance(declared, dict) else None
+            if (not isinstance(entries, list) or not entries or len(entries) > 64
+                    or not all(isinstance(e, str) and e and "\x00" not in e and ".." not in e.split("/") for e in entries)
+                    or not isinstance(workdir, str) or not workdir.startswith("/") or ".." in workdir.split("/")):
+                raise ConfigurationError("classpath needs entries like [\"classes\", \"libs/*\"] and an absolute workdir")
+        labels = src.get("labels", {})
+        if not isinstance(labels, dict) or set(labels) - set(LABELS) or not all(
+                isinstance(v, list) and all(isinstance(n, str) and 0 < len(n) <= 200 for n in v) for v in labels.values()):
+            raise ConfigurationError("labels may list image label names for commit, repository and version")
+        routes = src.get("routes", [])
+        if not isinstance(routes, list) or len(routes) > 16:
+            raise ConfigurationError("routes must be a list of {tag, url}")
+        for route in routes:
+            try:
+                if not isinstance(route, dict) or set(route) - {"tag", "url", "authorization"}:
+                    raise ValueError()
+                origin(route.get("url"))
+                if route.get("tag") is not None:
+                    if not isinstance(route["tag"], str) or len(route["tag"]) > 200:
+                        raise ValueError()
+                    re.compile(route["tag"])
+                auth = route.get("authorization", "")
+                if not isinstance(auth, str) or not auth.isascii() or "\n" in auth or "\r" in auth:
+                    raise ValueError()
+            except (Failure, ValueError, re.error):
+                raise ConfigurationError("each route needs an HTTPS url, an optional tag regex and authorization") from None
+
+
+def load_settings():
+    creds = Path(os.getenv("CREDENTIALS_DIRECTORY", "/etc/eyes"))
+    try:
+        base = origin(os.getenv("EYES_PLATFORM_URL"))
+        if base.endswith("/api/platform"):
+            raise Failure("SOURCE")
+    except (Failure, ValueError):
+        raise ConfigurationError("set EYES_PLATFORM_URL to the HTTPS base URL without /api/platform") from None
+    try:
+        token = (os.getenv("EYES_RUNNER_TOKEN") or (creds / "runner-token").read_text()).strip()
+        if not token or not token.isascii() or not token.isprintable():
+            raise ValueError()
+    except (OSError, ValueError):
+        raise ConfigurationError("check EYES_RUNNER_TOKEN or the runner-token file") from None
+    try:
+        config = json.loads(Path(os.getenv("EYES_SOURCE_CREDENTIALS", creds / "sources")).read_text())
+    except (OSError, ValueError):
+        raise ConfigurationError("check the sources JSON file and EYES_SOURCE_CREDENTIALS") from None
+    validate_sources(config)
+    try:
+        reader = Path(config.get("reader", Path(__file__).resolve().with_name("eyes-reader-jvm")))
+        if not reader.is_absolute() or not reader.is_file() or not os.access(reader, os.X_OK):
+            raise ValueError()
+        config["reader"] = str(reader)
+    except (OSError, ValueError, TypeError):
+        raise ConfigurationError("install executable eyes-reader-jvm beside eyes-runner or set an absolute reader path") from None
+    try:
+        root = config.get("workDir") or default_work_dir()
+        private_dir(Path(root))
+        with workspace(root):
+            pass
+        config["workDir"] = root
+    except (OSError, ValueError, TypeError):
+        raise ConfigurationError("workDir must be a writable absolute directory owned by the runner, mode 0700") from None
+    return config, "Bearer " + token, base + "/api/platform/scans/worker/"
 
 
 class Runner:
     def __init__(self, args):
-        creds = Path(os.getenv("CREDENTIALS_DIRECTORY", "/etc/eyes"))
-        self.config = json.loads(Path(os.getenv("EYES_SOURCE_CREDENTIALS", creds / "sources")).read_text())
-        if not self.config.get("workDir"):
-            self.config["workDir"] = default_work_dir()
-        self.auth = "Bearer " + (os.getenv("EYES_RUNNER_TOKEN") or (creds / "runner-token").read_text().strip())
-        self.base = origin(os.environ["EYES_PLATFORM_URL"]) + "/api/platform/scans/worker/"
+        self.config, self.auth, self.base = load_settings()
         self.vm = args.mode == "listen"
         self.once = args.once
         self.parallel = args.parallel
         self.identity = dict(dispatch=args.dispatch_id or "", owner=str(uuid.uuid4()))
         self.stop = False
+        self.retry_delay = 5
 
     def post(self, action, body=b"", **query):
         with open_url(self.base + action + "?" + parse.urlencode(query), self.auth, body) as response:
             raw = response.read(16384)
-            return json.loads(raw) if raw else {}
+            value = json.loads(raw) if raw else {}
+            if not isinstance(value, dict):
+                raise ValueError("Invalid Eyes response")
+            self.retry_delay = 5
+            return value
 
     def process(self, job):
         lease = job["lease"]
@@ -336,9 +784,11 @@ class Runner:
                     self.post("fail", lease=lease, reason="INVALID")
                     result = "INVALID"
             print(job["service"], job["imageDigest"][:19], result, flush=True)
+            return result == "OK"
 
     def drain(self, pool):
         active = set()
+        success = True
         next_cleanup = 0
         while not self.stop:
             if time.monotonic() >= next_cleanup:
@@ -355,16 +805,20 @@ class Runner:
                         continue
                     if not self.vm:
                         self.post("drained", **self.identity)
-                    return
+                    return success
             done, active = futures.wait(active, return_when=futures.FIRST_COMPLETED)
             for task in done:
                 try:
-                    task.result()
+                    if not task.result():
+                        success = False
                 except error.HTTPError as err:
                     if err.code != 409:
                         raise
-                    print("Lease superseded, discarded stale attempt", file=sys.stderr)
+                    # A new owner or CI may publish the manifest. This worker cannot claim that it did.
+                    success = False
+                    print("Lease superseded, discarded stale attempt. Check the digest in Eyes.", file=sys.stderr)
         futures.wait(active)
+        return False
 
     def run(self):
         def stop(*_):
@@ -374,13 +828,21 @@ class Runner:
         while not self.stop:
             try:
                 with futures.ThreadPoolExecutor(max_workers=self.parallel) as pool:
-                    self.drain(pool)
-                return 0
+                    success = self.drain(pool)
+                return 0 if success or self.vm and not self.once else 1
             except (OSError, ValueError, error.URLError) as err:
-                print("Eyes connection failed", getattr(err, "code", type(err).__name__), file=sys.stderr)
+                code = getattr(err, "code", type(err).__name__)
+                hint = {401: "check runner token", 403: "check runner token", 404: "check EYES_PLATFORM_URL",
+                        409: "check dispatch ID and agent wait time"}.get(code, "check Eyes connectivity and CA")
+                print("Eyes connection failed", code, hint, file=sys.stderr)
                 if not self.vm or self.once:
                     return 1
-                time.sleep(10)
+                if code in (401, 403, 404):
+                    self.retry_delay = 300
+                until = time.monotonic() + random.uniform(.8, 1) * self.retry_delay
+                self.retry_delay = min(300, self.retry_delay * 2)
+                while not self.stop and (remaining := until - time.monotonic()) > 0:
+                    time.sleep(min(1, remaining))
         return 0
 
 
@@ -388,11 +850,7 @@ def cleanup_only(root):
     # This command can run from a boot timer while the registry and Eyes are
     # unavailable. It never needs a runner token or a connection to Eyes.
     path = Path(root)
-    if not path.is_absolute():
-        raise ValueError("work directory must be absolute")
-    meta = path.lstat()
-    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
-        raise PermissionError("expected private work directory owned by the runner")
+    private_dir(path)
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("safe directory cleanup unavailable")
     return recover_workspaces(path, strict=True)
@@ -412,15 +870,25 @@ def main():
             print("Eyes cleanup failed:", err, file=sys.stderr)
             return 1
     parser.epilog = "Offline recovery: eyes-runner cleanup --work-dir /var/lib/eyes-runner"
-    parser.add_argument("mode", choices=["listen", "drain"])
+    parser.add_argument("mode", choices=["listen", "drain", "doctor"], help="doctor checks local settings without taking tasks")
     parser.add_argument("--dispatch-id")
-    parser.add_argument("--once", action="store_true", help="VM smoke test, drain available tasks then exit")
+    parser.add_argument("--once", action="store_true", help="listen only: process real available tasks then exit")
     parser.add_argument("--parallel", type=int, choices=[1,2,4], default=4, help="local ceiling; Eyes defaults to 2")
     args = parser.parse_args()
-    if args.mode == "drain" and not args.dispatch_id:
-        parser.error("drain requires --dispatch-id from Eyes")
+    if args.mode == "drain" and not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", args.dispatch_id or ""):
+        parser.error("drain requires --dispatch-id UUID from Eyes")
+    if args.mode != "drain" and args.dispatch_id or args.mode != "listen" and args.once:
+        parser.error("use --dispatch-id only with drain and --once only with listen")
     os.umask(0o077)
-    return Runner(args).run()
+    try:
+        runner = Runner(args)
+    except ConfigurationError as err:
+        print("Eyes configuration error:", err, file=sys.stderr)
+        return 78
+    if args.mode == "doctor":
+        print("Local settings OK. Network, token validity and registry access were not tested. No jobs claimed.")
+        return 0
+    return runner.run()
 
 
 if __name__ == "__main__":

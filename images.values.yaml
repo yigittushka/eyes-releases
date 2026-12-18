@@ -1,13 +1,13 @@
 {
   "platform": {
     "image": {
-      "digest": "sha256:c3eb52e2032e6a08704c190668cca8382bb6318e15349bb0686be2f76bb1e5da"
+      "digest": "sha256:69fbe5d3cdf70451bd4b27bcb718231ed3ab3def9bebc4b9594af7f1e2ec47b5"
     },
     "nativeImage": true
   },
   "console": {
     "image": {
-      "digest": "sha256:9dc964a88062ae098f199a9b76b3315a63abf2348ebd570dfc93465c43b9486b"
+      "digest": "sha256:0d3db86dc2d696dd6364a020a83a095673324cc6c1ccbe34a8e3b221e3e5ca73"
     }
   }
 }

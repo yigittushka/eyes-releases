@@ -1,6 +1,6 @@
-# Eyes 0.2.4 — Комплект развёртывания (Helm / Argo CD / Docker Compose)
+# Eyes 0.2.6 — Комплект развёртывания (Helm / Argo CD / Docker Compose)
 
-Чистый репозиторий манифестов и документации для развёртывания платформы **Eyes 0.2.4** (`linux/amd64`) в закрытом корпоративном контуре. Не содержит исходного кода продукта, бинарных архивов и секретов — подходит для прямого импорта во внутренний Git / GitOps (Argo CD).
+Чистый репозиторий манифестов и документации для развёртывания платформы **Eyes 0.2.6** (`linux/amd64`) в закрытом корпоративном контуре. Не содержит исходного кода продукта, бинарных архивов и секретов — подходит для прямого импорта во внутренний Git / GitOps (Argo CD).
 
 - **Интерактивный конфигуратор установки (веб-страница):** [**Открыть `INSTALL.html` в браузере**](https://yigittushka.github.io/eyes-releases/INSTALL.html) *(в закрытом контуре после `git clone` просто откройте локальный файл `INSTALL.html` — работает офлайн без внешних запросов)* — он проверит пререквизиты, соберёт `eyes-site.yaml` под ваш контур и подставит адреса во все команды.
 - **Полное руководство по установке и ИБ:** [`INSTALL.md`](INSTALL.md)
@@ -8,19 +8,26 @@
 - **Автосканирование JVM (`eyes-scanner` в K8s / Docker / VM / Jenkins):** [`manifest-scanning.md`](manifest-scanning.md)
 - **Интеграция в CI/CD пайплайны:** [`ci/README.md`](ci/README.md)
 - **Инвентаризация Argo CD:** [`argocd-inventory.md`](argocd-inventory.md)
-- **Офлайн-архив `eyes-0.2.4-amd64.tar.gz` (для air-gap без зеркала реестра):** вкладка [**Releases (`v0.2.4`)**](../../releases/tag/v0.2.4)
+- **Офлайн-архив `eyes-0.2.6-amd64.tar.gz` (для air-gap без зеркала реестра):** вкладка [**Releases (`v0.2.6`)**](https://github.com/yigittushka/eyes-releases/releases/tag/v0.2.6)
 
 ---
 
-## Верифицированные OCI-образы релиза `0.2.4` (`linux/amd64`)
+## Верифицированные OCI-образы релиза `0.2.6` (`linux/amd64`)
 
 | Компонент | Образ (в зеркале реестра) | Digest (`sha256`) | Профиль контейнера |
 |---|---|---|---|
-| Платформа | `<registry-mirror>/yigitturdeiv/eyes-platform:0.2.4` | `sha256:c3eb52e2032e6a08704c190668cca8382bb6318e15349bb0686be2f76bb1e5da` | Distroless Native, `UID 10001`, без `sh`/JDK |
-| Веб-консоль | `<registry-mirror>/yigitturdeiv/eyes-console:0.2.4` | `sha256:9dc964a88062ae098f199a9b76b3315a63abf2348ebd570dfc93465c43b9486b` | Nginx unprivileged, `UID 101`, офлайн `/docs.html` |
-| Сканер и раннер | `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.4` | `sha256:0b32edcce633f054a2c033dde4b6ac457b39de19f2c1c0d998ae914de197246a` | Distroless, `UID 10001`, `eyes-runner` + `jvm/go/dotnet/python` |
+| Платформа | `<registry-mirror>/yigitturdeiv/eyes-platform:0.2.6` | `sha256:69fbe5d3cdf70451bd4b27bcb718231ed3ab3def9bebc4b9594af7f1e2ec47b5` | Distroless Native, `UID 10001`, без `sh`/JDK |
+| Веб-консоль | `<registry-mirror>/yigitturdeiv/eyes-console:0.2.6` | `sha256:0d3db86dc2d696dd6364a020a83a095673324cc6c1ccbe34a8e3b221e3e5ca73` | Nginx unprivileged, `UID 101`, офлайн `/docs.html` |
+| Сканер и раннер | `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.6` | `sha256:e5fef92700a38e014cf9e60d1e0874f64be728e9199e1204e1e62a70fffcdf41` | Distroless, `UID 10001`, `eyes-runner` + `jvm/go/dotnet/python` |
 
 ---
+
+## Обновление до 0.2.6
+
+1. Создайте резервную копию базы Eyes. При старте платформа применяет миграцию Flyway V59 для сохранения снимков неизменённых стендов.
+2. Обновите платформу и консоль вместе. Сохраните свой файл настроек и замените дайджесты образов из этого выпуска. Для зеркала, которое меняет дайджесты, используйте значения из зеркала.
+3. В разделе **Подключения → Источники** проверьте автоматическое чтение. При добавлении стенда сохраняйте ID существующих стендов. Для повторного чтения можно выбрать один стенд, несколько или все в рамках подключения.
+4. Обновите раннер на ВМ или агенте Jenkins отдельно. Проверьте локальные настройки командой `eyes-runner doctor` от имени исполнителя. См. [первый запуск и проверку](manifest-scanning.md#первый-запуск-на-одном-сервисе).
 
 ## Быстрая установка из корпоративного зеркала реестра (5 шагов)
 
@@ -59,11 +66,12 @@ helm upgrade --install eyes ./deploy/helm/eyes \
 ### 4. Войти в консоль и активировать ключ Ultra
 Откройте `https://<домен-eyes>`, войдите под `admin`, перейдите в **Настройки → Перейти в Ultra**, вставьте содержимое выданного `license.key` и нажмите **Активировать** (ключ сохраняется в PostgreSQL платформы для всех реплик; сам файл `license.key` в Git не коммитится).
 
-### 5. Подключить источники стендов и `eyes-scanner:0.2.4`
+### 5. Подключить источники стендов и `eyes-scanner:0.2.6`
 1. В **Подключения → Источники → Добавить подключение** подключите в read-only режиме **Kubernetes** (`стенд=namespace`), **Config Server**, **БД сервисов**, **Kafka**, **трассы**.
-2. Подключите сканирование кода из `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.4`:
-   - **Фоновое автосканирование JVM:** включите в **Подключения → Источники → Автосканирование** режим `Linux / VM`, выпустите ключ раннера и запустите 1 реплику `eyes-scanner:0.2.4 listen --parallel 2` в Kubernetes `Deployment` или Docker на ВМ (готовые шаблоны — в [`manifest-scanning.md`](manifest-scanning.md)).
-   - **Или шаг в CI/CD пайплайне:** выпустите `EYES_TOKEN` в **Манифесты из CI/CD** и вызывайте `eyes-scanner:0.2.4 publish` / `publish-build` (примеры — в [`ci/README.md`](ci/README.md)).
+2. Подключите сканирование кода из `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.6`:
+   - **Фоновое автосканирование JVM:** включите в **Подключения → Источники → Автосканирование** режим `Linux / VM`, выпустите ключ раннера и запустите 1 реплику `eyes-scanner:0.2.6 listen --parallel 2` в Kubernetes `Deployment` или Docker на ВМ (готовые шаблоны — в [`manifest-scanning.md`](manifest-scanning.md)).
+   - **Jenkins по запросу Eyes.** Создайте задание по [Jenkinsfile.scan](ci/Jenkinsfile.scan), настройте параметр `DISPATCH_ID` и доступы через Jenkins Credentials. [Порядок настройки](manifest-scanning.md#jenkins).
+   - **Или шаг в CI/CD пайплайне:** выпустите `EYES_TOKEN` в **Манифесты из CI/CD** и вызывайте `eyes-scanner:0.2.6 publish` / `publish-build` (примеры — в [`ci/README.md`](ci/README.md)).
 
 ---
 

@@ -206,7 +206,7 @@ endpoint в `networkPolicy.platformEgress`. Порог деградации HTTP
 ## Установка
 
 ```bash
-helm upgrade --install eyes ./eyes-0.2.4.tgz --namespace eyes --create-namespace \
+helm upgrade --install eyes ./eyes-0.2.6.tgz --namespace eyes --create-namespace \
   -f eyes-site.yaml -f images.values.yaml --wait
 ```
 

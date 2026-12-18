@@ -5,6 +5,8 @@ pipeline {
   agent none
   options {
     disableConcurrentBuilds()
+    // Ограничение всей партии, включая ожидание агента. Подберите по размеру очереди.
+    timeout(time: 8, unit: 'HOURS')
     skipDefaultCheckout(true)
     buildDiscarder(logRotator(numToKeepStr: '30'))
   }

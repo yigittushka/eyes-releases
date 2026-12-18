@@ -15,6 +15,7 @@ StateDirectoryMode=0700
 # Local ceiling. The installation-wide setting in Eyes defaults to two scans.
 ExecStart=/opt/eyes/bin/eyes-runner listen --parallel 4
 Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=15s
 NoNewPrivileges=yes
 PrivateTmp=yes
