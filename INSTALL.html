@@ -1010,7 +1010,7 @@
     function buildMirrorImagesValuesCmd(s) {
       const pRef = shQuote(`${s.registry}/eyes-platform:${VERSION}`);
       const cRef = shQuote(`${s.registry}/eyes-console:${VERSION}`);
-      const scannerRef = shQuote(`${s.registry}/eyes-scanner:${VERSION}`);
+      const scannerRef = shQuote(`${s.registry}/eyes-scanner:0.2.9`);
       return [
         '# Без распаковки .tar.gz: читает фактические @sha256 из зеркала реестра и создаёт images.values.yaml',
         '(',
@@ -1267,7 +1267,8 @@
         : '• Подготовьте Secret eyes-scan до старта платформы. Ссылки добавлены в eyes-site.yaml.');
       if (compose) lines.push('• Для удалённого раннера настройте HTTPS-прокси к консоли. Локальный HTTP доступен только через 127.0.0.1.');
       lines.push('• Исполнитель → Eyes и реестр по HTTPS. Разрешите pull только нужных репозиториев.',
-        `  Вариант в контейнере (без установки Python на хост): образ <реестр>/eyes-scanner:${VERSION} (аргумент listen или drain; CA смонтируйте в /etc/eyes/ca, в sources не указывайте reader и workDir).`,
+        `  Вариант в контейнере (без установки Python на хост): образ <реестр>/eyes-scanner:0.2.9 (аргумент listen или drain; CA смонтируйте в /etc/eyes/ca, в sources не указывайте reader и workDir).`,
+        '  Для сканера 0.2.9 используйте отдельный архив. Для очереди смонтируйте /tmp в памяти и начните с одного потока.',
         '  Вариант bare-metal из архива: установите Python 3.11+, readers/eyes-runner и readers/eyes-reader-jvm в /opt/eyes/bin/.',
         '  При ручной настройке sources укажите URL реестра и разрешённые префиксы repositories. Для образа 0.2.4 и старше проверьте jarPath (по умолчанию app/service.jar); 0.2.5 находит JAR по ENTRYPOINT/CMD.',
         '  Обновлённый раннер определяет JAR или распакованные классы по команде запуска. См. manifest-scanning.md.',
@@ -1283,7 +1284,7 @@
         ...(!compose ? ['   Helm с templates/scanner.yaml — включите scanner.enabled и задайте scanner.platformUrl.',
           '   Только в ручном режиме поместите runner-token в Secret eyes-runner. В scanner.registrySecret задайте имя Secret',
           '   с .dockerconfigjson и правом pull для приложений. Сканер выберет доступ по image каждого задания.'] : []),
-        `   Самостоятельный контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:${VERSION} с командой listen --parallel ${p.parallelism},`,
+        `   Самостоятельный контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:0.2.9 с командой listen --parallel ${p.parallelism},`,
         '   переменной EYES_PLATFORM_URL. Смонтируйте ключ в /etc/eyes/runner-token, sources в /etc/eyes/sources и CA в /etc/eyes/ca только для чтения.',
         '   Bare-metal Linux / VM — создайте пользователя и группу eyes-runner. Установите readers/ci/eyes-runner.service',
         '   в /etc/systemd/system/, задайте в нём EYES_PLATFORM_URL. Файлы /etc/eyes/runner-token и /etc/eyes/sources',

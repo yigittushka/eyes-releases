@@ -12,7 +12,7 @@
   },
   "scanner": {
     "image": {
-      "digest": "sha256:b55217764e72c7ab9b9450e09e57ff3293d805fb5db151dcd10a7a8bf1041d20"
+      "digest": "sha256:e5333b369190a9ed467d084ab15f06f8115e1a2f819af0bdaf5d4aafa0411d2a"
     },
     "architecture": "amd64"
   }

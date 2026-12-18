@@ -97,16 +97,20 @@ scanner:
   # Empty inherits the platform's corporate certificates from trust.
   caConfigMap: ""
   parallel: 1
-  scratchSize: 4Gi
+  # Per task, across all layers. The whole layer is never staged.
+  maxArtifactMiB: 512
+  # Shared tmpfs, charged to the container. Allow at least 64Mi overhead per task.
+  scratchSize: 640Mi
   resources:
     requests:
       cpu: 250m
-      memory: 512Mi
-      ephemeral-storage: 1Gi
+      memory: 1Gi
+      ephemeral-storage: 32Mi
     limits:
       cpu: "2"
+      # Leave at least 768Mi per parallel task in addition to scratchSize.
       memory: 1536Mi
-      ephemeral-storage: 5Gi
+      ephemeral-storage: 128Mi
   # In addition to DNS. Restrict destinations to the Eyes HTTPS endpoint and your artifact sources.
   egress:
     - ports:

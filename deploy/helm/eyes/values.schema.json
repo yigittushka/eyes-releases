@@ -59,7 +59,8 @@
         "credentialsRevision": { "type": "string", "minLength": 1 },
         "caConfigMap": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
         "parallel": { "type": "integer", "enum": [1, 2, 4] },
-        "scratchSize": { "type": "string", "minLength": 1 },
+        "maxArtifactMiB": { "type": "integer", "minimum": 1, "maximum": 512 },
+        "scratchSize": { "type": "string", "pattern": "^[1-9][0-9]{0,5}(Mi|Gi)$" },
         "resources": { "$ref": "#/definitions/resources" },
         "egress": { "type": "array", "items": { "type": "object" } }
       },
@@ -69,7 +70,7 @@
       }],
       "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
       "then": {
-        "required": ["platformUrl", "image", "architecture", "existingSecret", "credentialsRevision", "parallel", "scratchSize", "resources", "egress"],
+        "required": ["platformUrl", "image", "architecture", "existingSecret", "credentialsRevision", "parallel", "maxArtifactMiB", "scratchSize", "resources", "egress"],
         "properties": { "platformUrl": { "minLength": 1 } }
       }
     },

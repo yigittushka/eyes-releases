@@ -1,0 +1,18 @@
+# Overlay for an existing Eyes 0.2.8 chart with the scanner template and schema from this release.
+# Set the actual registry digest if your corporate mirror rewrites the manifest.
+scanner:
+  image:
+    digest: "sha256:e5333b369190a9ed467d084ab15f06f8115e1a2f819af0bdaf5d4aafa0411d2a"
+  architecture: amd64
+  parallel: 1
+  maxArtifactMiB: 512
+  scratchSize: 640Mi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+      ephemeral-storage: 32Mi
+    limits:
+      cpu: "2"
+      memory: 1536Mi
+      ephemeral-storage: 128Mi
