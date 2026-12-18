@@ -42,6 +42,31 @@
         }
       ]
     },
+    "scanner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "platformUrl": { "type": "string", "pattern": "^(https://[^/@?#\\s]+(/[^?#\\s]*)?)?$" },
+        "image": { "$ref": "#/definitions/image" },
+        "imageRegistry": { "$ref": "#/properties/image/properties/registry" },
+        "architecture": { "enum": ["amd64", "arm64"] },
+        "existingSecret": { "$ref": "#/definitions/name" },
+        "registrySecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
+        "sourcesSecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
+        "credentialsRevision": { "type": "string", "minLength": 1 },
+        "caConfigMap": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
+        "parallel": { "type": "integer", "enum": [1, 2, 4] },
+        "scratchSize": { "type": "string", "minLength": 1 },
+        "resources": { "$ref": "#/definitions/resources" },
+        "egress": { "type": "array", "items": { "type": "object" } }
+      },
+      "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
+      "then": {
+        "required": ["platformUrl", "image", "architecture", "existingSecret", "credentialsRevision", "parallel", "scratchSize", "resources", "egress"],
+        "properties": { "platformUrl": { "minLength": 1 } }
+      }
+    },
     "database": {
       "type": "object",
       "additionalProperties": false,

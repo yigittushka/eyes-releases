@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Eyes 0.2.6 — Офлайн-конфигуратор установки</title>
+  <title>Eyes 0.2.7 — Офлайн-конфигуратор установки</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -208,7 +208,7 @@
         </div>
         <div>
           <div class="title-row">
-            <h1 id="pageTitle">Установка Eyes 0.2.6</h1>
+            <h1 id="pageTitle">Установка Eyes 0.2.7</h1>
             <span class="pill" id="platformBadge">linux/amd64 · offline</span>
           </div>
           <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
@@ -236,16 +236,16 @@
           <p class="subtitle" id="scanAvailability">Для автосканирования проверьте наличие <code>readers/eyes-runner</code> и <code>manifest-scanning.md</code> в распакованном комплекте. В более ранних сборках доступна прямая публикация из CI/CD. Выбор исполнителей можно изменить после входа.</p>
         </div>
         <div class="step-actions">
-          <button class="btn" type="button" id="allVm">Всё на Linux / VM</button>
+          <button class="btn" type="button" id="allVm">Всё на Eyes Scanner</button>
           <button class="btn" type="button" id="allJenkins">Всё в Jenkins</button>
         </div>
       </div>
       <div class="scan-fields">
         <div class="field"><label for="scanRuntime">На стендах без манифеста</label>
-          <select class="input" id="scanRuntime"><option value="OFF">Выключено</option><option value="VM">Linux / VM</option><option value="JENKINS">Jenkins</option></select>
+          <select class="input" id="scanRuntime"><option value="OFF">Выключено</option><option value="VM">Eyes Scanner (K8s / VM)</option><option value="JENKINS">Jenkins</option></select>
         </div>
         <div class="field"><label for="scanBuild">После публикации образа</label>
-          <select class="input" id="scanBuild"><option value="OFF">Выключено</option><option value="VM">Linux / VM</option><option value="JENKINS">Jenkins</option></select>
+          <select class="input" id="scanBuild"><option value="OFF">Выключено</option><option value="VM">Eyes Scanner (K8s / VM)</option><option value="JENKINS">Jenkins</option></select>
         </div>
         <div class="field"><label for="scanThreads">Потоки на все стенды</label>
           <select class="input" id="scanThreads"><option>1</option><option selected>2</option><option>4</option></select>
@@ -635,7 +635,7 @@
 
   <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
   <script>
-    const VERSION = '0.2.6'.startsWith('{{') ? '0.2.6' : '0.2.6';
+    const VERSION = '0.2.7'.startsWith('{{') ? '0.2.7' : '0.2.7';
     const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
 
     document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
@@ -1010,6 +1010,7 @@
     function buildMirrorImagesValuesCmd(s) {
       const pRef = shQuote(`${s.registry}/eyes-platform:${VERSION}`);
       const cRef = shQuote(`${s.registry}/eyes-console:${VERSION}`);
+      const scannerRef = shQuote(`${s.registry}/eyes-scanner:${VERSION}`);
       return [
         '# Без распаковки .tar.gz: читает фактические @sha256 из зеркала реестра и создаёт images.values.yaml',
         '(',
@@ -1039,6 +1040,18 @@
         '  image:',
         '    digest: "${console_digest}"',
         'EOF',
+        ...(uses(s.plan, 'VM') && !missingJvm ? [
+          `  if scanner_digest=$(resolve_digest ${scannerRef}) && printf "%s" "$scanner_digest" | grep -Eq "^sha256:[0-9a-f]{64}$"; then`,
+          '    cat >> images.values.yaml <<EOF',
+          'scanner:',
+          '  architecture: ' + (readers?.jvm?.platform || 'linux/amd64').split('/')[1],
+          '  image:',
+          '    digest: "${scanner_digest}"',
+          'EOF',
+          '  else',
+          '    echo "Не удалось получить digest eyes-scanner. Перед включением scanner.enabled проверьте зеркало." >&2',
+          '  fi',
+        ] : []),
         ')',
       ].join('\n');
     }
@@ -1199,7 +1212,7 @@
       ].join('\n');
     }
 
-    const executorLabel = { OFF: 'Выключено', VM: 'Linux / VM', JENKINS: 'Jenkins' };
+    const executorLabel = { OFF: 'Выключено', VM: 'Eyes Scanner (K8s / VM)', JENKINS: 'Jenkins' };
     const uses = (p, mode) => p.executor === mode || p.buildExecutor === mode;
     function scanEnv(p) {
       const names = [];
@@ -1256,7 +1269,7 @@
       lines.push('• Исполнитель → Eyes и реестр по HTTPS. Разрешите pull только нужных репозиториев.',
         `  Вариант в контейнере (без установки Python на хост): образ <реестр>/eyes-scanner:${VERSION} (аргумент listen или drain; CA смонтируйте в /etc/eyes/ca, в sources не указывайте reader и workDir).`,
         '  Вариант bare-metal из архива: установите Python 3.11+, readers/eyes-runner и readers/eyes-reader-jvm в /opt/eyes/bin/.',
-        '  В sources укажите URL реестра и список repositories. Для образа 0.2.4 и старше проверьте jarPath (по умолчанию app/service.jar); 0.2.5 находит JAR по ENTRYPOINT/CMD.',
+        '  При ручной настройке sources укажите URL реестра и разрешённые префиксы repositories. Для образа 0.2.4 и старше проверьте jarPath (по умолчанию app/service.jar); 0.2.5 находит JAR по ENTRYPOINT/CMD.',
         '  Обновлённый раннер определяет JAR или распакованные классы по команде запуска. См. manifest-scanning.md.',
         '', 'ПОСЛЕ ПЕРВОГО ВХОДА', ...standCheck, '',
         '1. Откройте Подключения → Источники → Автосканирование → Настроить.',
@@ -1265,7 +1278,10 @@
         '3. Выпустите ключ раннера и сохраните его в защищённом хранилище исполнителя.',
         '   EYES_PLATFORM_URL=' + base);
       if (uses(p, 'VM')) lines.push(
-        `   Контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:${VERSION} с командой listen --parallel ${p.parallelism},`,
+        ...(!compose ? ['   Helm с templates/scanner.yaml — включите scanner.enabled и задайте scanner.platformUrl.',
+          '   Поместите runner-token в Secret eyes-runner. В scanner.registrySecret задайте имя Secret',
+          '   с .dockerconfigjson и правом pull для приложений. Сканер выберет доступ по image каждого задания.'] : []),
+        `   Самостоятельный контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:${VERSION} с командой listen --parallel ${p.parallelism},`,
         '   переменной EYES_PLATFORM_URL. Смонтируйте ключ в /etc/eyes/runner-token, sources в /etc/eyes/sources и CA в /etc/eyes/ca только для чтения.',
         '   Bare-metal Linux / VM — создайте пользователя и группу eyes-runner. Установите readers/ci/eyes-runner.service',
         '   в /etc/systemd/system/, задайте в нём EYES_PLATFORM_URL. Файлы /etc/eyes/runner-token и /etc/eyes/sources',
@@ -1319,7 +1335,7 @@
       $('allVm').setAttribute('aria-pressed', String(p.executor === 'VM' && p.buildExecutor === 'VM'));
       $('allJenkins').setAttribute('aria-pressed', String(p.executor === 'JENKINS' && p.buildExecutor === 'JENKINS'));
       $('scanNotes').textContent = [
-        uses(p, 'VM') && 'На VM работает служба eyes-runner. Ей нужны исходящие подключения к Eyes и реестру.',
+        uses(p, 'VM') && 'Запустите Eyes Scanner через Helm или службу eyes-runner на ВМ. Разрешите исходящие подключения к Eyes и реестру.',
         uses(p, 'JENKINS') && 'Разрешите Eyes запуск одной джобы Jenkins по HTTPS. Подготовьте API-токен.',
         push && 'Для сборки до деплоя настройте уведомление после push с отдельным ключом.',
         !live && push && 'При пропуске события сканирования на стенде не будет.',

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Eyes scanner worker. Only operator-configured origins are contacted. Python 3.11+, POSIX."""
 import argparse
+import base64
 import concurrent.futures as futures
 import contextlib
 import errno
@@ -151,13 +152,120 @@ def read_layer(blob, target, output, cap):
 
 def image_reference(job):
     """Digest, registry host, repository path and tag of a job's image. The tag is a hint only: the digest pins the content."""
+    if not all(isinstance(job.get(key), str) for key in ("imageDigest", "service", "image")) or len(job["image"]) > 512:
+        raise Failure("INVALID")
     digest = job["imageDigest"]
     if not DIGEST.fullmatch(digest) or not SERVICE.fullmatch(job["service"]):
         raise Failure("INVALID")
-    image = job["image"].split("@")[0]
+    image, pinned, reference = job["image"].partition("@")
     registry, _, path = image.partition("/")
-    repo, _, tag = path.partition(":")
+    repo, tagged, tag = path.partition(":")
+    # Kubernetes can report a platform digest for a reference pinned to a multi-arch index.
+    if ((pinned and not DIGEST.fullmatch(reference))
+            or (tagged and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag))
+            or not registry or not REPO.fullmatch(repo)):
+        raise Failure("SOURCE")
     return digest, registry, repo, tag
+
+
+def source_for_image(config, registry, repo):
+    """Resolve the exact repository of this pod or build within the operator's trust boundary."""
+    src = config["registries"].get(registry)
+    if not src or not any(repo == path or repo.startswith(path + "/") for path in src["repositories"]):
+        raise Failure("SOURCE")
+    return src
+
+
+def unique_fields(pairs):
+    # JSON normally silently takes the last duplicate, including the last access rule.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError()
+    return fields
+
+
+def docker_key(key):
+    """Only an explicit registry[:port] and optional repository path. No glob or suffix matching."""
+    value = key.removeprefix("https://").removesuffix("/")
+    host, _, prefix = value.partition("/")
+    domain, colon, port = host.partition(":")
+    if (len(domain) > 253 or not domain.isascii()
+            or (not colon and "." not in domain and domain.lower() != "localhost")
+            or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+                   for part in domain.split("."))
+            or (colon and (not re.fullmatch("[1-9][0-9]{0,4}", port) or int(port) > 65535))
+            or len(prefix) > 255 or ("/" in value and not REPO.fullmatch(prefix))):
+        raise ValueError()
+    return host.lower(), prefix
+
+
+def docker_basic(entry):
+    if not isinstance(entry, dict):
+        raise ValueError()
+    if "auth" in entry:
+        value = base64.b64decode(entry["auth"], validate=True)
+    else:
+        user, password = entry["username"], entry["password"]
+        if not isinstance(user, str) or ":" in user or not isinstance(password, str):
+            raise ValueError()
+        value = (user + ":" + password).encode()
+    user, _, password = value.partition(b":")
+    if not user or not password or any(c in value for c in (b"\0", b"\r", b"\n")):
+        raise ValueError()
+    return "Basic " + base64.b64encode(value).decode("ascii")
+
+
+def docker_credentials(path):
+    """Read one snapshot of the projected Docker Secret. Never log decoder errors or cache revoked entries."""
+    try:
+        with Path(path).open("rb") as f:
+            raw = f.read(MIB + 1)
+        if len(raw) > MIB:
+            raise ValueError()
+        auths = json.loads(raw, object_pairs_hook=unique_fields)["auths"]
+        if not isinstance(auths, dict) or not auths:
+            raise ValueError()
+        entries = {}
+        for key, entry in auths.items():
+            scope = docker_key(key)
+            if scope in entries:
+                raise ValueError()
+            entries[scope] = docker_basic(entry)
+        return entries
+    except (OSError, KeyError, TypeError, ValueError, RecursionError):
+        raise ConfigurationError("Check EYES_REGISTRY_CONFIG: use .dockerconfigjson with unique HTTPS hosts "
+                                 "and auth or username/password, without wildcards or helpers") from None
+
+
+def docker_source(path, registry, repo):
+    if not registry.isascii():
+        raise Failure("SOURCE")
+    try:
+        entries = docker_credentials(path)
+    except ConfigurationError:
+        raise Failure("SOURCE") from None
+    # Walk whole path components, most specific first. 'team' never covers 'team-other'.
+    host = registry.lower()
+    prefix = repo
+    while True:
+        auth = entries.get((host, prefix))
+        if auth:
+            return {"url": "https://" + host, "authorization": auth, "repositories": [repo], "dockerAuth": True}
+        if not prefix:
+            raise Failure("SOURCE")
+        prefix = prefix.rpartition("/")[0]
+
+
+def task_config(job, config):
+    # Do not send the complete credential inventory to every scan subprocess.
+    _, registry, repo, _ = image_reference(job)
+    scoped = config.copy()
+    if "registries" in scoped:
+        src = {**source_for_image(config, registry, repo), "repositories": [repo]}
+    else:
+        src = docker_source(scoped.pop("registryConfig"), registry, repo)
+    scoped["registries"] = {registry: src}
+    return scoped
 
 
 def expand(value, env):
@@ -378,13 +486,59 @@ def download(base, auth, layer, blob, cap):
         raise Failure("INVALID")
 
 
+def pull_token(registry, repo, auth, challenge):
+    """One same-origin registry v2 token exchange. Never copy scope or redirects from the challenge."""
+    try:
+        scheme, _, params = challenge.partition(" ")
+        if scheme.lower() != "bearer" or len(params) > 4096 or not registry.startswith("https://"):
+            raise ValueError()
+        parts = request.parse_http_list(params)
+        fields = request.parse_keqv_list(parts)
+        if len(parts) != len(fields):
+            raise ValueError()
+        realm = fields["realm"]
+        if (not re.fullmatch(re.escape(registry) + r"/[a-zA-Z0-9._~/-]+", realm)
+                or ".." in realm.split("/") or "//" in realm[len(registry):]):
+            raise ValueError()
+        query = {"scope": "repository:" + repo + ":pull"}
+        if fields.get("service"):
+            query["service"] = fields["service"]
+        with open_url(realm + "?" + parse.urlencode(query), auth) as response:
+            raw = response.read(65537)
+        if len(raw) > 65536:
+            raise ValueError()
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError()
+        token = payload.get("token") or payload.get("access_token")
+        if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token):
+            raise ValueError()
+        return "Bearer " + token
+    except (IndexError, KeyError, TypeError, ValueError, RecursionError):
+        raise Failure("DENIED") from None
+
+
+def registry_manifest(base, repo, digest, auth, docker_auth):
+    url = base + "/v2/" + repo + "/manifests/" + digest
+    try:
+        response = open_url(url, auth, accept=ACCEPT)
+    except error.HTTPError as err:
+        if err.code != 401 or not docker_auth:
+            raise
+        with err:
+            challenge = (err.headers or {}).get("WWW-Authenticate", "")
+        auth = pull_token(base, repo, auth, challenge)
+        response = open_url(url, auth, accept=ACCEPT)
+    with response, io.BytesIO() as buffer:
+        copy_checked(response, buffer, 4 * MIB, digest)
+        return buffer.getvalue(), auth
+
+
 def artifact(job, config, work):
     """What the reader needs from the image: a jar, or directories of classes with library jars, plus the image
     labels. The layout is taken from the operator's settings, else from how the image starts Java."""
     digest, registry, repo, tag = image_reference(job)
-    src = config["registries"].get(registry)
-    if not src or not REPO.fullmatch(repo) or not any(repo == x or repo.startswith(x + "/") for x in src["repositories"]):
-        raise Failure("SOURCE")
+    src = source_for_image(config, registry, repo)
     cap = int(config.get("maxMiB", 512)) * MIB
     out = work / "app.jar"
     result = {"jar": None, "classes": [], "libraries": [], "labels": {}, "tag": tag, "digest": digest}
@@ -402,15 +556,14 @@ def artifact(job, config, work):
         return {**result, "jar": out}
     manifest = base = auth = None
     for origin_url, auth in registry_bases(src, tag):
-        buffer = io.BytesIO()
         try:
-            with open_url(origin_url + "/v2/" + repo + "/manifests/" + digest, auth, accept=ACCEPT) as response:
-                copy_checked(response, buffer, 4 * MIB, digest)
+            manifest, auth = registry_manifest(origin_url, repo, digest, auth, src.get("dockerAuth", False))
         except error.HTTPError as err:
             if err.code == 404:
+                err.close()
                 continue
             raise
-        manifest, base = buffer.getvalue(), origin_url + "/v2/" + repo
+        base = origin_url + "/v2/" + repo
         break
     if manifest is None:
         raise Failure("MISSING")
@@ -575,6 +728,12 @@ def workspace(root):
         os.close(lock)
 
 
+def owned_private_directory(meta):
+    # A Kubernetes fsGroup volume passes setgid to subdirectories. This grants no group access.
+    return (stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.geteuid()
+            and stat.S_IMODE(meta.st_mode) in (0o700, stat.S_ISGID | 0o700))
+
+
 def recover_workspaces(root, strict=False):
     # Never infer ownership from a prefix, a timestamp or a recycled PID.
     if not root or not shutil.rmtree.avoids_symlink_attacks:
@@ -587,7 +746,7 @@ def recover_workspaces(root, strict=False):
             lock = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 meta = os.fstat(lock)
-                if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+                if not owned_private_directory(meta):
                     continue
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 marker = os.open(MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lock)
@@ -623,7 +782,7 @@ def private_dir(path):
     if not path.is_absolute():
         raise ValueError("work directory must be absolute")
     meta = path.lstat()
-    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+    if not owned_private_directory(meta):
         raise PermissionError("Set workDir to a private directory owned by the runner")
 
 
@@ -703,11 +862,18 @@ def load_settings():
             raise ValueError()
     except (OSError, ValueError):
         raise ConfigurationError("check EYES_RUNNER_TOKEN or the runner-token file") from None
-    try:
-        config = json.loads(Path(os.getenv("EYES_SOURCE_CREDENTIALS", creds / "sources")).read_text())
-    except (OSError, ValueError):
-        raise ConfigurationError("check the sources JSON file and EYES_SOURCE_CREDENTIALS") from None
-    validate_sources(config)
+    if "EYES_REGISTRY_CONFIG" in os.environ:
+        if "EYES_SOURCE_CREDENTIALS" in os.environ:
+            raise ConfigurationError("choose either EYES_REGISTRY_CONFIG or EYES_SOURCE_CREDENTIALS")
+        path = os.environ["EYES_REGISTRY_CONFIG"]
+        docker_credentials(path)  # Offline check. Re-open for each claimed job to pick up Secret rotation.
+        config = {"registryConfig": path}
+    else:
+        try:
+            config = json.loads(Path(os.getenv("EYES_SOURCE_CREDENTIALS", creds / "sources")).read_text())
+        except (OSError, ValueError):
+            raise ConfigurationError("check the sources JSON file and EYES_SOURCE_CREDENTIALS") from None
+        validate_sources(config)
     try:
         reader = Path(config.get("reader", Path(__file__).resolve().with_name("eyes-reader-jvm")))
         if not reader.is_absolute() or not reader.is_file() or not os.access(reader, os.X_OK):
@@ -748,13 +914,20 @@ class Runner:
     def process(self, job):
         lease = job["lease"]
         deadline = time.monotonic() + int(job["timeoutSeconds"])
+        try:
+            config = task_config(job, self.config)
+        except Failure as err:
+            self.post("fail", lease=lease, reason=str(err))
+            if str(err) == "SOURCE":
+                print(job["service"], job["imageDigest"][:19], "SOURCE", flush=True)
+            return False
         with workspace(self.config.get("workDir")) as (tmp, lock):
             # Separate process group: one hard deadline for download, unpacking and the scanner.
             proc = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "_task"], cwd=tmp, pass_fds=(lock,),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
                                     env={k: os.environ[k] for k in ("PATH", "JAVA_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR")
                                          if k in os.environ})
-            payload = json.dumps({"job":job, "config":self.config, "lock":lock}).encode()
+            payload = json.dumps({"job":job, "config":config, "lock":lock}).encode()
             result = "TIMEOUT"
             try:
                 while (remaining := deadline-time.monotonic()) > 0:

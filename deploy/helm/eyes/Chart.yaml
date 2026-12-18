@@ -3,6 +3,6 @@ name: eyes
 description: Eyes - the map of how services are connected. The platform and its console; the database is the customer's own.
 type: application
 # The chart's own version; appVersion is the version of the platform and the console it installs.
-version: 0.2.6
-appVersion: "0.2.6"
+version: 0.2.7
+appVersion: "0.2.7"
 kubeVersion: ">=1.30.0-0"

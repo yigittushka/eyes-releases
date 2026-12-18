@@ -21,6 +21,9 @@
 | `manifests.publishTokenSecret` | токен сборок для проверки и публикации манифестов |
 | `mcp.tokensSecret` | пары `клиент=токен` для MCP |
 | `image.pullSecrets` | доступ к реестру образов |
+| `scanner.existingSecret` | ключ `runner-token` для очереди Eyes |
+| `scanner.registrySecret` | Secret типа `kubernetes.io/dockerconfigjson` с правами pull на образы приложений |
+| `scanner.sourcesSecret` | для ручного режима вместо `registrySecret` укажите Secret с ключом `sources` |
 
 ## Вход через Keycloak
 
@@ -104,8 +107,71 @@ brokers:
 Для событий используйте `EYES_SCAN_EVENT_TOKEN`. Только для вызова Jenkins нужны
 `EYES_SCAN_JENKINS_JOB`, `EYES_SCAN_JENKINS_USER` и `EYES_SCAN_JENKINS_TOKEN`.
 Передайте их через `platform.extraEnv[].valueFrom.secretKeyRef` и разрешите исходящий
-HTTPS до адреса Jenkins в `networkPolicy.platformEgress`. Linux / VM сама подключается к Eyes.
+HTTPS до адреса Jenkins в `networkPolicy.platformEgress`. Eyes Scanner соединяется с Eyes сам.
 При смене значений Secret, переданных через окружение, обновите Pod бэкенда.
+
+**Один Eyes Scanner на все стенды.** Включите его в том же приложении Argo CD.
+Отдельный Deployment с одной репликой забирает задания из общей очереди. По умолчанию он выключен.
+Раннер не получает токен ServiceAccount и права на API Kubernetes. Не нужны Jenkins, Docker Socket
+или отдельная установка на каждом стенде.
+
+Для автоматического выбора доступа нужен образ с поддержкой `EYES_REGISTRY_CONFIG`.
+Исходный сканер версии 0.2.6 поддерживает только ручной режим с файлом `sources`.
+Платформа и консоль 0.2.6 совместимы с обновлённым сканером.
+
+```yaml
+scanner:
+  enabled: true
+  platformUrl: https://eyes.example.org/platform
+  existingSecret: eyes-runner
+  registrySecret: eyes-apps-pull
+  parallel: 1
+```
+
+1. В namespace установки подготовьте Secret `eyes-runner` с ключом `runner-token`. Сохраните в нём
+   выпущенный в консоли ключ раннера без префикса Bearer. Ключи CI и уведомлений для этого не подходят.
+2. Укажите в `scanner.registrySecret` имя существующего Secret с ключом `.dockerconfigjson` в том же
+   namespace. Используйте отдельную учётную запись с правом pull только на нужные проекты. Одна запись
+   хоста в `auths` разрешает выбор этих учётных данных для всех его репозиториев. Ограничьте права
+   в самом реестре. Не храните значения ключей и паролей в Git.
+3. Задайте `scanner.image.digest` и `scanner.architecture` из поставки, если они ещё не установлены
+   в `values.yaml` или `images.values.yaml`. Для загрузки самого сканера служат `image.registry`
+   и `image.pullSecrets`. При размещении сканера в другом проекте задайте его префикс в
+   `scanner.imageRegistry`. Убедитесь, что kubelet может скачать этот образ.
+4. Проверьте доступность `scanner.platformUrl` по HTTPS без суффикса `/api/platform`. Корпоративный
+   CA берётся из `trust` или `scanner.caConfigMap`. При включённых NetworkPolicy входящие соединения
+   закрыты, исходящие по умолчанию разрешены до DNS и TCP/443. Ограничьте `scanner.egress` адресами
+   Eyes и реестра. Учтите нестандартные порты.
+5. Сверьте Diff и выполните Sync. При имени релиза `eyes` добавятся Deployment и ServiceAccount
+   `eyes-scanner`, а при включённой сетевой политике также NetworkPolicy.
+
+Платформа передаёт в задании `image` и digest. Для `registry.example.org/shop/orders:dev`
+сканер использует запись `auths` хоста `registry.example.org` и читает `shop/orders` по digest.
+Новый сервис в разрешённом проекте подхватывается автоматически. Реестр должен быть задан явно.
+Учитывается порт. Если в `auths` есть пути, выбирается самый длинный совпадающий путь по полным
+сегментам. Например, `shop` подходит к `shop/orders` и не подходит к `shop-test/orders`.
+Сканер читает Secret после получения каждого задания. После обновления файла kubelet следующий запуск
+задания использует новый доступ. После ротации ключа раннера, ручного `sources` или внешнего CA
+увеличьте строку `scanner.credentialsRevision` и повторите Sync.
+
+Поддерживаются `auth` либо `username` и `password`, HTTPS Basic и обмен на Bearer с правом pull
+у того же HTTPS-хоста и порта. Маски, внешние сервисы выдачи токенов, переходы по редиректам
+и локальные credential helpers не поддерживаются. Для нестандартной маршрутизации, статического
+заголовка авторизации или явного пути к JAR оставьте `registrySecret` пустым и задайте
+`scanner.sourcesSecret` с ключом `sources`. Формат описан в `manifest-scanning.md`.
+
+```sh
+kubectl -n eyes rollout status deployment/eyes-scanner
+kubectl -n eyes logs deployment/eyes-scanner -c doctor
+kubectl -n eyes logs deployment/eyes-scanner -c scanner --tail=50
+```
+
+`doctor` проверяет локальные настройки. Для проверки полного пути в «Автосканировании»
+выберите Eyes Scanner (в консоли 0.2.6 — Linux / VM) для стендов. Отключите запуск после публикации,
+задайте один поток, один стенд и один JVM-сервис без готового манифеста. Сохраните, дождитесь
+контакта с исполнителем и проверьте статус «Готово» для digest работающего пода.
+`SOURCE` означает проблему с разрешённым хостом или путём, `DENIED` — отказ в доступе.
+После исправления нажмите «Повторить ошибки». Затем снимите фильтры.
 
 #### Несколько API Kubernetes
 
@@ -206,7 +272,7 @@ endpoint в `networkPolicy.platformEgress`. Порог деградации HTTP
 ## Установка
 
 ```bash
-helm upgrade --install eyes ./eyes-0.2.6.tgz --namespace eyes --create-namespace \
+helm upgrade --install eyes ./eyes-0.2.7.tgz --namespace eyes --create-namespace \
   -f eyes-site.yaml -f images.values.yaml --wait
 ```
 

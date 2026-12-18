@@ -4,15 +4,37 @@
 
 В офлайн-мастере `INSTALL.html` можно заранее выбрать два режима и общий лимит потоков. В «Автосканирование → Настроить» нажмите «Загрузить план», выберите `eyes-scan-plan.json`, проверьте значения и сохраните их. Без файла те же настройки доступны вручную, в том числе после установки. Файл не содержит ключей и адресов.
 
+## Запуск через Helm без ручного списка сервисов
+
+В чарте с `templates/scanner.yaml` включите `scanner.enabled` и задайте `scanner.platformUrl`.
+Проверьте digest сканера из поставки с поддержкой `EYES_REGISTRY_CONFIG`. Оригинальный образ
+0.2.6 требует ручной файл источников. Для обновлённого сканера укажите в Helm два имени Secret
+из namespace установки. В `scanner.existingSecret` хранится ключ очереди `runner-token`,
+в `scanner.registrySecret` — `.dockerconfigjson` с правом pull на проекты приложений.
+
+Сканер получает полный `image` и digest с заданием. Например, для `registry.example.org/shop/orders:dev`
+и нового сервиса `registry.example.org/shop/receipt:dev` достаточно одной записи `registry.example.org`
+в `auths`. Ограничьте права выделенной учётной записи на стороне реестра. Сканер сверяет точный хост
+и порт, учитывает более узкие пути в `auths` и запрашивает образ по digest. Неизвестные хосты
+не получают учётные данные. После обновления смонтированного Secret новые задания используют
+обновлённый файл. При смене ключа раннера увеличьте `scanner.credentialsRevision` и выполните Sync.
+
+Блок «Реестры из Kubernetes» показывает наблюдаемые хосты и репозитории выбранного стенда.
+Доступ подтверждает успешное чтение новой сборки. В старой консоли полный `image` виден
+в «Сервисах» в подсказке у digest. Успешный `doctor` подтверждает только локальные настройки.
+
+В таблице ниже Linux / VM также обозначает контейнер Eyes Scanner в Kubernetes. Они используют
+общий протокол `listen`. Jenkins выполняет `drain` и по-прежнему получает доступ из Jenkins Credentials.
+
 ## Первый запуск на одном сервисе
 
 Для проверки возьмите стенд `qa` и JVM-сервис `orders`, у которого ещё нет манифеста для текущего digest. Настройка общая для установки. Если сбор уже идёт, сначала проверьте текущие фильтры и исполнителей, чтобы не исключить другие стенды.
 
 | Кто | Действие | Как убедиться |
 | --- | --- | --- |
-| Разработчик | Сообщить имя сервиса в Eyes, образ и digest нужной архитектуры. Указать, как запускается Java | Например, `registry.example.org/shop/orders:dev`, `sha256:…`, `java -jar /app/service.jar`. При сканировании по факту выкладки менять pipeline каждого сервиса не требуется |
-| ФС / сопровождение | Подключить Kubernetes. Настроить один исполнитель по инструкции ниже и выдать ему ключ раннера и доступ pull к `shop/orders` | Eyes видит pod и imageID. Исполнитель может обращаться к Eyes и реестру по HTTPS |
-| ФС / сопровождение | В «Настроить» выбрать Linux / VM или Jenkins для стендов. Оставить «После публикации образа» выключенным. Выбрать 1 поток, в «Лимитах и фильтрах» задать `qa` и `orders`, сохранить | Сверить digest в «Сервисах», дождаться «Готово». Учитывать ожидание готового манифеста из CI, по умолчанию 30 секунд |
+| Разработчик | Для нестандартной упаковки уточнить, как запускается Java. Имя, образ и digest работающего пода Eyes получает из Kubernetes | Например, `registry.example.org/shop/orders:dev`, `sha256:…`, `java -jar /app/service.jar`. При сканировании по факту выкладки менять pipeline каждого сервиса не требуется |
+| ФС / сопровождение | Подключить Kubernetes. Настроить один исполнитель по инструкции ниже и выдать ему ключ раннера и доступ pull к разрешённому пути `shop` | Eyes видит pod и imageID. Исполнитель может обращаться к Eyes и реестру по HTTPS |
+| ФС / сопровождение | В «Настроить» выбрать Eyes Scanner или Jenkins для стендов. Оставить «После публикации образа» выключенным. Выбрать 1 поток, в «Лимитах и фильтрах» задать `qa` и `orders`, сохранить | Сверить digest в «Сервисах», дождаться «Готово». Учитывать ожидание готового манифеста из CI, по умолчанию 30 секунд |
 | Разработчик | Сверить работающую версию и журнал. Для следующей проверки использовать новую сборку | Повторная выкладка того же digest использует готовый манифест. Новый digest проходит очередь один раз для всех стендов |
 
 После проверки расширьте фильтры и подберите число потоков по возможностям реестра и агента. Для запуска до выкладки отдельно подключите событие после push. Фильтр стендов на него не действует.
@@ -26,7 +48,7 @@
              ├─ есть точная версия ──────────────────────┐
              └─ нет ─► ожидание CI, затем задание         │
 4а  Eyes ── POST при наличии работы ──► Jenkins ─► drain  │
-4б  Linux / VM ── listen ──► Eyes (исходящий запрос)      │
+4б  Eyes Scanner ── listen ──► Eyes (исходящий запрос)   │
 5   Раннер ── claim ──► Eyes ──► сервис, образ и digest   │
 6   Раннер ──► реестр или хранилище JAR ──► JVM reader   │
 7   Раннер ── complete ──► каталог Eyes ──────────────────┤
@@ -88,8 +110,17 @@ printf 'Authorization: Bearer %s\n' "$EYES_SCAN_EVENT_TOKEN" |
 
 ## Подготовка исполнителя
 
+Для Helm с `scanner.registrySecret` используйте инструкции выше и в README чарта.
+Для запуска обновлённого раннера вне Helm можно передать путь к Docker config.json в
+`EYES_REGISTRY_CONFIG` и оставить `EYES_SOURCE_CREDENTIALS` незаданной. Установите
+`eyes-reader-jvm` рядом с `eyes-runner`. Для systemd замените строку `LoadCredential=sources:…`
+на `LoadCredential=registry:/etc/eyes/config.json` и добавьте `Environment=EYES_REGISTRY_CONFIG=%d/registry`.
+После ротации учётных данных systemd перезапустите службу.
+
+Ниже описана ручная конфигурация для старых образов, особых путей к JAR и маршрутов реестра.
+
 1. Выберите способ поставки исполнителя:
-   - **Контейнер `eyes-scanner:0.2.6` из внутреннего OCI-реестра (рекомендуется):** distroless-образ (`USER 10001:10001`, без shell) уже содержит `eyes-runner`, нативный `eyes-reader-jvm` и подхват корпоративных CA из `/etc/eyes/ca`. Ставить Python и копировать бинарники в ОС не требуется.
+   - **Контейнер `eyes-scanner:0.2.7` из внутреннего OCI-реестра (рекомендуется):** distroless-образ (`USER 10001:10001`, без shell) уже содержит `eyes-runner`, нативный `eyes-reader-jvm` и подхват корпоративных CA из `/etc/eyes/ca`. Ставить Python и копировать бинарники в ОС не требуется.
    - **Bare-metal Linux / VM без контейнера:** установите Python 3.11+ и два исполняемых файла `/opt/eyes/bin/eyes-runner` и `/opt/eyes/bin/eyes-reader-jvm` из архива поставки (либо JVM-дистрибутив reader с Java 21 и его каталогом `lib`, указав полный путь к launcher в поле `reader`).
 2. Создайте защищённый файл источников (`sources`). Права на чтение предоставьте только пользователю раннера (в контейнере — UID/GID `10001` либо `fsGroup: 10001` в Kubernetes). Ключом в `registries` служит имя хоста из поля `image`, включая порт. Только явно перечисленные адреса и пути доступны раннеру.
 3. Выпустите ключ раннера в консоли и сохраните его сразу. Альтернатива для оператора — задать в окружении бэкенда секрет `EYES_SCAN_RUNNER_TOKEN`. Управление из консоли в таком случае отключено. Замена или отзыв выданного ключа отменяет старые задания в работе и возвращает их в очередь.
@@ -181,7 +212,7 @@ sudo find /var/lib/eyes-runner -mindepth 1 -maxdepth 1 -type d -name 'eyes-scan-
 
 ### Контейнер `eyes-scanner` (Docker на ВМ или Kubernetes Deployment)
 
-В консоли выберите исполнитель **Linux / VM** (режим `listen` работает идентично в контейнере на ВМ и в поде Kubernetes — исходящим long-poll HTTPS к Eyes без входящих портов).
+В консоли выберите **Eyes Scanner** (в версии 0.2.6 — **Linux / VM**) (режим `listen` работает идентично в контейнере на ВМ и в поде Kubernetes — исходящим long-poll HTTPS к Eyes без входящих портов).
 
 **Вариант А — Docker на ВМ (без установки Python и бинарников на хост):**
 
@@ -194,11 +225,15 @@ docker run -d --name eyes-runner --restart unless-stopped \
   -v /etc/eyes/sources:/etc/eyes/sources:ro \
   -v /etc/eyes/runner-token:/etc/eyes/runner-token:ro \
   -e EYES_PLATFORM_URL="https://eyes.example.org/platform" \
-  registry-mirror.example.org/eyes/eyes-scanner:0.2.6 \
+  registry-mirror.example.org/eyes/eyes-scanner:0.2.7 \
   listen --parallel 2
 ```
 
 **Вариант Б — Kubernetes `Deployment` в кластере (Pod Security `Restricted`):**
+
+Если в чарте есть `templates/scanner.yaml`, см. раздел «Сбор манифестов JVM» в README чарта или `HELM-VALUES.md`.
+Включите `scanner.enabled` в существующем приложении Argo CD и пропустите ручной Deployment ниже.
+С `scanner.registrySecret` доступ автоматически выбирается по образу каждого задания. Файл `sources` не нужен.
 
 Создайте `Secret` `eyes-runner` с ключами `runner-token` и `sources` (JSON без `reader` и `workDir`) и разверните 1 реплику с дисковым `emptyDir` под `/tmp`:
 
@@ -315,7 +350,7 @@ sudo journalctl -u eyes-runner -f
 
 ### Jenkins
 
-Создайте одну параметризованную Pipeline job по [Jenkinsfile.scan](ci/Jenkinsfile.scan). Сразу объявите строковый параметр DISPATCH_ID, укажите метку агента и адрес Eyes. В Jenkins Credentials положите ключ раннера как Secret text и файл источников как Secret file. Проверьте соответствие идентификаторов в Jenkinsfile. Не запускайте на этом же агенте недоверенные сборки. Если на агенте доступен Docker и образ `eyes-scanner:0.2.6` в корпоративном зеркале, вместо `/opt/eyes/bin/eyes-runner` можно вызывать контейнер:
+Создайте одну параметризованную Pipeline job по [Jenkinsfile.scan](ci/Jenkinsfile.scan). Сразу объявите строковый параметр DISPATCH_ID, укажите метку агента и адрес Eyes. В Jenkins Credentials положите ключ раннера как Secret text и файл источников как Secret file. Проверьте соответствие идентификаторов в Jenkinsfile. Не запускайте на этом же агенте недоверенные сборки. Если на агенте доступен Docker и образ `eyes-scanner:0.2.7` в корпоративном зеркале, вместо `/opt/eyes/bin/eyes-runner` можно вызывать контейнер:
 
 ```sh
 set +x
@@ -323,7 +358,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=3g,mode
   -v /etc/eyes/ca:/etc/eyes/ca:ro \
   -v "$EYES_SOURCE_CREDENTIALS:/etc/eyes/sources:ro" \
   --env EYES_PLATFORM_URL --env EYES_RUNNER_TOKEN \
-  registry-mirror.example.org/eyes/eyes-scanner:0.2.6 \
+  registry-mirror.example.org/eyes/eyes-scanner:0.2.7 \
   drain --dispatch-id "$DISPATCH_ID" --parallel 2
 ```
 

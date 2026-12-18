@@ -1,0 +1,195 @@
+{{- define "eyes.scanner.worker" -}}
+{{- $registry := .scanner.imageRegistry | default .root.Values.image.registry | trimSuffix "/" -}}
+image: {{ printf "%s@%s" (list $registry .scanner.image.repository | compact | join "/") .scanner.image.digest | quote }}
+imagePullPolicy: {{ .root.Values.image.pullPolicy }}
+securityContext:
+  {{- include "eyes.containerSecurityContext" .user | nindent 2 }}
+resources:
+  {{- toYaml .scanner.resources | nindent 2 }}
+env:
+  - name: EYES_PLATFORM_URL
+    value: {{ .scanner.platformUrl | quote }}
+  {{- if .scanner.registrySecret }}
+  - name: EYES_REGISTRY_CONFIG
+    value: /etc/eyes/registry/config.json
+  {{- end }}
+volumeMounts:
+  - name: scratch
+    mountPath: /tmp
+  - name: token
+    mountPath: /etc/eyes/runner-token
+    subPath: runner-token
+    readOnly: true
+  {{- if .scanner.registrySecret }}
+  - name: registry
+    mountPath: /etc/eyes/registry
+    readOnly: true
+  {{- else }}
+  - name: sources
+    mountPath: /etc/eyes/sources
+    subPath: sources
+    readOnly: true
+  {{- end }}
+  {{- if .ca }}
+  - name: ca
+    mountPath: /etc/eyes/ca
+    readOnly: true
+  {{- end }}
+{{- end }}
+
+{{- $r := .Values.scanner | default dict -}}
+{{- if $r.enabled -}}
+{{- $base := trimAll "/" (required "scanner.platformUrl must be the HTTPS base URL from Eyes" $r.platformUrl) -}}
+{{- if or (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" $base)) (hasSuffix "/api/platform" $base) -}}
+{{- fail "Set scanner.platformUrl to the HTTPS base URL from Eyes without /api/platform" -}}
+{{- end -}}
+{{- if eq $r.image.digest (printf "sha256:%s" (repeat 64 "0")) -}}
+{{- fail "Set scanner.image.digest to the scanner image digest for scanner.architecture" -}}
+{{- end -}}
+{{- if ne (len (compact (list $r.registrySecret $r.sourcesSecret))) 1 -}}
+{{- fail "Choose exactly one of scanner.registrySecret or scanner.sourcesSecret" -}}
+{{- end -}}
+{{- $fullname := include "eyes.fullname" . -}}
+{{- $name := printf "%s-scanner" $fullname -}}
+{{- $selector := include "eyes.selector" (dict "root" . "component" "scanner") -}}
+{{- $user := dict "runAsUser" 10001 "runAsGroup" 10001 -}}
+{{- $ca := $r.caConfigMap | default .Values.trust.configMap -}}
+{{- if and (not $ca) .Values.trust.certificates -}}
+{{- $ca = printf "%s-trust" $fullname -}}
+{{- end -}}
+{{- $ctx := dict "root" . "scanner" $r "user" $user "ca" $ca -}}
+{{- $container := include "eyes.scanner.worker" $ctx -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scanner
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scanner
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "eyes.labels" . | nindent 8 }}
+        app.kubernetes.io/component: scanner
+      annotations:
+        eyes.io/credentials-revision: {{ $r.credentialsRevision | quote }}
+        {{- if and (not $r.caConfigMap) .Values.trust.certificates }}
+        checksum/trust: {{ .Values.trust.certificates | sha256sum }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 90
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: {{ $r.architecture }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "eyes.podSecurityContext" $user | nindent 8 }}
+      initContainers:
+        - name: doctor
+          args:
+            - doctor
+          {{- $container | nindent 10 }}
+      containers:
+        - name: scanner
+          args:
+            - listen
+            - --parallel
+            - {{ $r.parallel | quote }}
+          {{- $container | nindent 10 }}
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: {{ $r.scratchSize | quote }}
+        - name: token
+          secret:
+            secretName: {{ $r.existingSecret | quote }}
+            defaultMode: 288 # 0440
+            items:
+              - key: runner-token
+                path: runner-token
+        {{- if $r.registrySecret }}
+        - name: registry
+          secret:
+            secretName: {{ $r.registrySecret | quote }}
+            defaultMode: 288 # 0440
+            items:
+              - key: .dockerconfigjson
+                path: config.json
+        {{- else }}
+        - name: sources
+          secret:
+            secretName: {{ $r.sourcesSecret | quote }}
+            defaultMode: 288
+            items:
+              - key: sources
+                path: sources
+        {{- end }}
+        {{- if $ca }}
+        - name: ca
+          configMap:
+            name: {{ $ca | quote }}
+        {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scanner
+spec:
+  podSelector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dns.namespace }}
+          {{- with .Values.networkPolicy.dns.podLabels }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+        - ipBlock:
+            cidr: 169.254.0.0/16
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- with $r.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

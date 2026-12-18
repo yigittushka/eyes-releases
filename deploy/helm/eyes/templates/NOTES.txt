@@ -2,6 +2,15 @@ Eyes {{ .Chart.AppVersion }}: platform ({{ .Values.platform.replicas }}) and con
 
 The chart creates no Secret. These must exist in {{ .Release.Namespace }}:
   - {{ .Values.database.secret.name }} (database)
+{{- if .Values.scanner.enabled }}
+  - {{ .Values.scanner.existingSecret }} (runner-token for Eyes Scanner)
+{{- with .Values.scanner.registrySecret }}
+  - {{ . }} (.dockerconfigjson for automatic registry access)
+{{- end }}
+{{- with .Values.scanner.sourcesSecret }}
+  - {{ . }} (custom sources for Eyes Scanner)
+{{- end }}
+{{- end }}
 {{- with .Values.license.secret.name }}
   - {{ . }} (licence)
 {{- end }}

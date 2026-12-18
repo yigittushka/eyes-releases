@@ -1,6 +1,6 @@
 # Публикация манифеста на выкладке (Jenkins, Ansible, GitLab CI)
 
-Для уже запущенных версий без манифеста и новых образов сразу после публикации см. [Автосканирование через Jenkins или Linux / VM](../manifest-scanning.md). Для каждого сценария исполнитель выбирается отдельно.
+Для уже запущенных версий без манифеста и новых образов сразу после публикации см. [Автосканирование через Eyes Scanner в Kubernetes, на ВМ или через Jenkins](../manifest-scanning.md). Для каждого сценария исполнитель выбирается отдельно.
 
 Читатель кода запускается **без внедрения плагинов, библиотек и агентов в репозитории сервисов** и **без блокирующих проверок на Merge/Pull Request**.
 
@@ -8,7 +8,7 @@
 
 ## 0. Запуск через OCI-контейнер `eyes-scanner` (без установки бинарников на агент)
 
-Если образ `eyes-scanner:0.2.6` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
+Если образ `eyes-scanner:0.2.7` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
 
 ```bash
 # Публикация манифеста сервиса за стендом (автодетект .jar / .dll / go.mod / pyproject.toml):
@@ -16,7 +16,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN="$EYES_TOKEN" \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.6 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.7 \
   publish --input /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
     --environment test1
@@ -26,7 +26,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN="$EYES_TOKEN" \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.6 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.7 \
   publish-build \
     --jar /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \

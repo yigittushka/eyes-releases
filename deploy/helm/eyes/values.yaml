@@ -68,6 +68,46 @@ console:
   # The DNS server Nginx asks for the platform's address. "auto" reads nameserver IPs from the pod's /etc/resolv.conf.
   resolver: auto
 
+# One JVM scanner for all environments. Its pod has no Kubernetes API credentials.
+scanner:
+  enabled: false
+  # HTTPS base from the console, typically https://eyes.example.org/platform
+  platformUrl: ""
+  image:
+    repository: eyes-scanner
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  # Optional mirror for the scanner image itself. Empty inherits image.registry.
+  imageRegistry: ""
+  architecture: amd64
+  # Existing Secret containing only the Eyes runner-token.
+  existingSecret: eyes-runner
+  # Recommended: existing kubernetes.io/dockerconfigjson Secret for application pulls.
+  # The worker resolves image hosts and paths per job. No host list or sources file.
+  registrySecret: ""
+  # Alternative for legacy workers, path restrictions, custom routing or JAR layouts.
+  # Set this to a Secret with key "sources" and leave registrySecret empty.
+  sourcesSecret: ""
+  # Increase after rotating the runner token, manual sources or external CA. registrySecret reloads per job.
+  credentialsRevision: "1"
+  # Empty inherits the platform's corporate certificates from trust.
+  caConfigMap: ""
+  parallel: 1
+  scratchSize: 4Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+      ephemeral-storage: 1Gi
+    limits:
+      cpu: "2"
+      memory: 1536Mi
+      ephemeral-storage: 5Gi
+  # In addition to DNS. Restrict destinations to the Eyes HTTPS endpoint and your artifact sources.
+  egress:
+    - ports:
+        - port: 443
+          protocol: TCP
+
 # The platform's own PostgreSQL, outside the chart. Flyway migrates it when the platform starts.
 # A chart rollback does not roll the database back: take a snapshot of it before an upgrade.
 database:
