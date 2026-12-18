@@ -1,6 +1,6 @@
-# Eyes 0.2.7 — Комплект развёртывания (Helm / Argo CD / Docker Compose)
+# Eyes 0.2.8 — Комплект развёртывания (Helm / Argo CD / Docker Compose)
 
-Чистый репозиторий манифестов и документации для развёртывания платформы **Eyes 0.2.7** (`linux/amd64`) в закрытом корпоративном контуре. Не содержит исходного кода продукта, бинарных архивов и секретов — подходит для прямого импорта во внутренний Git / GitOps (Argo CD).
+Чистый репозиторий манифестов и документации для развёртывания платформы **Eyes 0.2.8** (`linux/amd64`) в закрытом корпоративном контуре. Не содержит исходного кода продукта, бинарных архивов и секретов — подходит для прямого импорта во внутренний Git / GitOps (Argo CD).
 
 - **Интерактивный конфигуратор установки (веб-страница):** [**Открыть `INSTALL.html` в браузере**](https://yigittushka.github.io/eyes-releases/INSTALL.html) *(в закрытом контуре после `git clone` просто откройте локальный файл `INSTALL.html` — работает офлайн без внешних запросов)* — он проверит пререквизиты, соберёт `eyes-site.yaml` под ваш контур и подставит адреса во все команды.
 - **Полное руководство по установке и ИБ:** [`INSTALL.md`](INSTALL.md)
@@ -8,36 +8,43 @@
 - **Автосканирование JVM (`eyes-scanner` в K8s / Docker / VM / Jenkins):** [`manifest-scanning.md`](manifest-scanning.md)
 - **Интеграция в CI/CD пайплайны:** [`ci/README.md`](ci/README.md)
 - **Инвентаризация Argo CD:** [`argocd-inventory.md`](argocd-inventory.md)
-- **Офлайн-архив `eyes-0.2.7-amd64.tar.gz` (для air-gap без зеркала реестра):** вкладка [**Releases (`v0.2.7`)**](https://github.com/yigittushka/eyes-releases/releases/tag/v0.2.7)
+- **Офлайн-архив `eyes-0.2.8-amd64.tar.gz` (для air-gap без зеркала реестра):** вкладка [**Releases (`v0.2.8`)**](https://github.com/yigittushka/eyes-releases/releases/tag/v0.2.8)
 
 ---
 
-## Верифицированные OCI-образы релиза `0.2.7` (`linux/amd64`)
+## Верифицированные OCI-образы релиза `0.2.8` (`linux/amd64`)
 
 | Компонент | Образ (в зеркале реестра) | Digest (`sha256`) | Профиль контейнера |
 |---|---|---|---|
-| Платформа | `<registry-mirror>/yigitturdeiv/eyes-platform:0.2.7` | `sha256:fcdbadde536ac75c25273b73a3d625262312ca90a94d67ad890970f99ad7e28c` | Distroless Native, `UID 10001`, без `sh`/JDK |
-| Веб-консоль | `<registry-mirror>/yigitturdeiv/eyes-console:0.2.7` | `sha256:19eeb03fbb3d974da35d22e1ea7df5ccad4d8ca4ec77f51d71447e656e2a3f57` | Nginx unprivileged, `UID 101`, офлайн `/docs.html` |
-| Сканер и раннер | `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.7` | `sha256:1163fe8a232390a027116ca49493e385bbffbd1b837348f474c4996555188c64` | Distroless, `UID 10001`, `eyes-runner` + `jvm/go/dotnet/python` |
+| Платформа | `<registry-mirror>/yigitturdeiv/eyes-platform:0.2.8` | `sha256:57086d2e1547a731690ed8c3fd34bf63cb377ac645df9479020bc6dba2f327ef` | Distroless Native, `UID 10001`, без `sh`/JDK |
+| Веб-консоль | `<registry-mirror>/yigitturdeiv/eyes-console:0.2.8` | `sha256:6b7e693e588e70b93011f9e30e6d8712e67456b073cf322ee4351cf6a5df5e80` | Nginx unprivileged, `UID 101`, офлайн `/docs.html` |
+| Сканер и раннер | `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.8` | `sha256:b55217764e72c7ab9b9450e09e57ff3293d805fb5db151dcd10a7a8bf1041d20` | Distroless, `UID 10001`, `eyes-runner` + `jvm/go/dotnet/python` |
 
 ---
 
-## Обновление с 0.2.6
+## Обновление с 0.2.6 или 0.2.7
 
-1. Сохраните действующие параметры установки. Обновите чарт и подключите [images.values.yaml](images.values.yaml) последним файлом значений. Если зеркало пересобирает манифесты, сверьте digest с ним.
-2. Для автосканирования JVM через Kubernetes подготовьте в namespace Eyes два Secret. В `eyes-runner` хранится `runner-token`, а в `eyes-apps-pull` — ключ `.dockerconfigjson` с доступом на чтение проектов приложений. Учётные данные остаются вне Git.
-3. Добавьте в свой файл значений следующий блок, заменив URL и имена Secret. Сканер по умолчанию выключен.
+Обновите весь [чарт](deploy/helm/eyes/README.md), сохранив собственные файлы значений. Перенесите локальные правки стандартного `values.yaml` в файл окружения, включая параметры сети и доступа к реестру. Подключите [images.values.yaml](images.values.yaml) последним и сверьте все три digest с вашим зеркалом. В Argo CD проверьте также параметры, которые могут переопределить значения из файлов.
+
+Для обновления только платформы и консоли оставьте сканер выключенным. Действующую установку с ручным ключом можно обновить, сохранив `scanner.existingSecret`. Генерация ключа включается отдельно. При переходе с внешнего раннера учитывайте, что все исполнители используют общий ключ очереди.
+
+### Первое включение автоматического ключа через Argo CD
+
+1. В файле окружения задайте `scanner.autoGenerateToken: true` и `scanner.enabled: false`. Выполните полный Sync. Убедитесь, что Job инициализации завершился успешно. Для этого нужен доступ создать ресурсы чарта, включая Secret, ServiceAccount, Job, Role и RoleBinding. В [руководстве](HELM-VALUES.md) описаны проверка прав и диагностика.
+2. Подготовьте в namespace Eyes Secret с ключом `.dockerconfigjson` и доступом на чтение образов приложений. Имя `eyes-apps-pull` в примере замените фактическим. Задайте адрес платформы и выполните ещё один полный Sync.
 
 ```yaml
 scanner:
   enabled: true
+  autoGenerateToken: true
   platformUrl: https://eyes.example.org/platform
-  existingSecret: eyes-runner
   registrySecret: eyes-apps-pull
   parallel: 1
 ```
 
-Проверьте Diff в Argo CD и выполните Sync. В разделе «Подключения → Источники → Автосканирование» выберите Eyes Scanner для стендов. Начните с одного сервиса без манифеста и дождитесь «Готово» для digest рабочего пода. См. [настройку доступа](manifest-scanning.md#запуск-через-helm-без-ручного-списка-сервисов) и [проверку результата](manifest-scanning.md#первый-запуск-на-одном-сервисе).
+3. В разделе **Подключения → Источники → Автосканирование** выберите Eyes Scanner для стендов. Начните с одного JVM-сервиса без манифеста. Дождитесь «Готово» для digest развёрнутого пода. Успех Job подтверждает готовность ключа. Первое задание проверяет доступ к образу приложения.
+
+При повторном Sync команда проверяет существующий ключ. Для ротации увеличьте `scanner.tokenGeneration`. Подробности см. в [инструкции по автосканированию](manifest-scanning.md#запуск-через-helm-без-ручного-списка-сервисов).
 
 ## Быстрая установка из корпоративного зеркала реестра (5 шагов)
 
@@ -76,12 +83,12 @@ helm upgrade --install eyes ./deploy/helm/eyes \
 ### 4. Войти в консоль и активировать ключ Ultra
 Откройте `https://<домен-eyes>`, войдите под `admin`, перейдите в **Настройки → Перейти в Ultra**, вставьте содержимое выданного `license.key` и нажмите **Активировать** (ключ сохраняется в PostgreSQL платформы для всех реплик; сам файл `license.key` в Git не коммитится).
 
-### 5. Подключить источники стендов и `eyes-scanner:0.2.7`
+### 5. Подключить источники стендов и `eyes-scanner:0.2.8`
 1. В **Подключения → Источники → Добавить подключение** подключите в read-only режиме **Kubernetes** (`стенд=namespace`), **Config Server**, **БД сервисов**, **Kafka**, **трассы**.
-2. Подключите сканирование кода из `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.7`:
+2. Подключите сканирование кода из `<registry-mirror>/yigitturdeiv/eyes-scanner:0.2.8`:
    - **Автосканирование JVM.** Выберите Eyes Scanner и настройте отдельный Deployment через Helm или службу на ВМ. [Инструкция](manifest-scanning.md).
    - **Jenkins по запросу Eyes.** Создайте задание по [Jenkinsfile.scan](ci/Jenkinsfile.scan), настройте параметр `DISPATCH_ID` и доступы через Jenkins Credentials. [Порядок настройки](manifest-scanning.md#jenkins).
-   - **Или шаг в CI/CD пайплайне:** выпустите `EYES_TOKEN` в **Манифесты из CI/CD** и вызывайте `eyes-scanner:0.2.7 publish` / `publish-build` (примеры — в [`ci/README.md`](ci/README.md)).
+   - **Или шаг в CI/CD пайплайне:** выпустите `EYES_TOKEN` в **Манифесты из CI/CD** и вызывайте `eyes-scanner:0.2.8 publish` / `publish-build` (примеры — в [`ci/README.md`](ci/README.md)).
 
 ---
 

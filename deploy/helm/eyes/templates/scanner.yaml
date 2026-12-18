@@ -1,6 +1,14 @@
+{{- define "eyes.scanner.image" -}}
+{{- $r := .Values.scanner -}}
+{{- if eq $r.image.digest (printf "sha256:%s" (repeat 64 "0")) -}}
+{{- fail "Set scanner.image.digest to the scanner image digest for scanner.architecture" -}}
+{{- end -}}
+{{- $registry := $r.imageRegistry | default .Values.image.registry | trimSuffix "/" -}}
+{{- printf "%s@%s" (list $registry $r.image.repository | compact | join "/") $r.image.digest -}}
+{{- end -}}
+
 {{- define "eyes.scanner.worker" -}}
-{{- $registry := .scanner.imageRegistry | default .root.Values.image.registry | trimSuffix "/" -}}
-image: {{ printf "%s@%s" (list $registry .scanner.image.repository | compact | join "/") .scanner.image.digest | quote }}
+image: {{ include "eyes.scanner.image" .root | quote }}
 imagePullPolicy: {{ .root.Values.image.pullPolicy }}
 securityContext:
   {{- include "eyes.containerSecurityContext" .user | nindent 2 }}
@@ -42,9 +50,6 @@ volumeMounts:
 {{- $base := trimAll "/" (required "scanner.platformUrl must be the HTTPS base URL from Eyes" $r.platformUrl) -}}
 {{- if or (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" $base)) (hasSuffix "/api/platform" $base) -}}
 {{- fail "Set scanner.platformUrl to the HTTPS base URL from Eyes without /api/platform" -}}
-{{- end -}}
-{{- if eq $r.image.digest (printf "sha256:%s" (repeat 64 "0")) -}}
-{{- fail "Set scanner.image.digest to the scanner image digest for scanner.architecture" -}}
 {{- end -}}
 {{- if ne (len (compact (list $r.registrySecret $r.sourcesSecret))) 1 -}}
 {{- fail "Choose exactly one of scanner.registrySecret or scanner.sourcesSecret" -}}
@@ -127,7 +132,7 @@ spec:
             sizeLimit: {{ $r.scratchSize | quote }}
         - name: token
           secret:
-            secretName: {{ $r.existingSecret | quote }}
+            secretName: {{ include "eyes.runnerSecret" . | quote }}
             defaultMode: 288 # 0440
             items:
               - key: runner-token

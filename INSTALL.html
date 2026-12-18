@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Eyes 0.2.7 — Офлайн-конфигуратор установки</title>
+  <title>Eyes 0.2.8 — Офлайн-конфигуратор установки</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -208,7 +208,7 @@
         </div>
         <div>
           <div class="title-row">
-            <h1 id="pageTitle">Установка Eyes 0.2.7</h1>
+            <h1 id="pageTitle">Установка Eyes 0.2.8</h1>
             <span class="pill" id="platformBadge">linux/amd64 · offline</span>
           </div>
           <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
@@ -635,7 +635,7 @@
 
   <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
   <script>
-    const VERSION = '0.2.7'.startsWith('{{') ? '0.2.7' : '0.2.7';
+    const VERSION = '0.2.8'.startsWith('{{') ? '0.2.8' : '0.2.8';
     const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
 
     document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
@@ -1275,11 +1275,13 @@
         '1. Откройте Подключения → Источники → Автосканирование → Настроить.',
         ...(runtime ? ['   Сохраните подключение Kubernetes и дождитесь первого чтения Pod и imageID.'] : []),
         '2. Нажмите «Загрузить план», выберите eyes-scan-plan.json или задайте значения вручную.',
-        '3. Выпустите ключ раннера и сохраните его в защищённом хранилище исполнителя.',
+        !compose && uses(p, 'VM') && !uses(p, 'JENKINS')
+          ? '3. Ключ создаётся в кластере при scanner.autoGenerateToken=true и поддержке init-runner-token в образе сканера. В ручном режиме выпустите ключ и сохраните его в хранилище исполнителя.'
+          : '3. Выпустите ключ раннера и сохраните его в защищённом хранилище исполнителя.',
         '   EYES_PLATFORM_URL=' + base);
       if (uses(p, 'VM')) lines.push(
         ...(!compose ? ['   Helm с templates/scanner.yaml — включите scanner.enabled и задайте scanner.platformUrl.',
-          '   Поместите runner-token в Secret eyes-runner. В scanner.registrySecret задайте имя Secret',
+          '   Только в ручном режиме поместите runner-token в Secret eyes-runner. В scanner.registrySecret задайте имя Secret',
           '   с .dockerconfigjson и правом pull для приложений. Сканер выберет доступ по image каждого задания.'] : []),
         `   Самостоятельный контейнер (Docker / K8s) — запустите образ <реестр>/eyes-scanner:${VERSION} с командой listen --parallel ${p.parallelism},`,
         '   переменной EYES_PLATFORM_URL. Смонтируйте ключ в /etc/eyes/runner-token, sources в /etc/eyes/sources и CA в /etc/eyes/ca только для чтения.',
@@ -1470,7 +1472,7 @@
         {
           id: 'k2',
           title: '2. Создание Secret / ConfigMap в Kubernetes',
-          note: 'Чарт не создаёт Secret сам — используйте kubectl, Vault Agent или External Secrets.',
+          note: 'Подготовьте доступ к БД и другие учётные данные через kubectl, Vault или External Secrets. Для ключа сканера доступна генерация в кластере.',
           code: buildSecretsCmd(s),
         },
         {

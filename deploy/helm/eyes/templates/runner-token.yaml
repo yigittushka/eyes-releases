@@ -1,0 +1,197 @@
+{{- define "eyes.runnerSecret" -}}
+{{- if .Values.scanner.autoGenerateToken -}}
+{{- printf "%s-runner-%d" (include "eyes.fullname" .) (int .Values.scanner.tokenGeneration) -}}
+{{- else -}}
+{{- .Values.scanner.existingSecret -}}
+{{- end -}}
+{{- end -}}
+
+{{- $r := .Values.scanner | default dict -}}
+{{- if $r.autoGenerateToken -}}
+{{- if ne $r.existingSecret "eyes-runner" -}}
+{{- fail "Remove scanner.existingSecret before switching to scanner.autoGenerateToken" -}}
+{{- end -}}
+{{- range .Values.platform.extraEnv -}}
+{{- if eq .name "EYES_SCAN_RUNNER_TOKEN" -}}
+{{- fail "scanner.autoGenerateToken conflicts with EYES_SCAN_RUNNER_TOKEN in platform.extraEnv" -}}
+{{- end -}}
+{{- end -}}
+{{- $secret := include "eyes.runnerSecret" . -}}
+{{- if or (eq $secret $r.registrySecret) (eq $secret $r.sourcesSecret) (has $secret .Values.image.pullSecrets) -}}
+{{- fail "The generated scanner token Secret must be separate from registry or source credentials" -}}
+{{- end -}}
+{{- $base := include "eyes.fullname" . -}}
+{{- $account := printf "%s-runner-init" $base -}}
+{{- $selector := include "eyes.selector" (dict "root" . "component" "runner-init") -}}
+{{- $user := dict "runAsUser" 10001 "runAsGroup" 10001 -}}
+{{- $api := .Values.networkPolicy.kubernetesApi -}}
+{{- /* Never render data or immutable. Both fields belong to the in-cluster initializer.
+       A distinct immutable type also prevents adoption of an existing Opaque Secret. */ -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secret }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner-init
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+    argocd.argoproj.io/sync-options: PruneLast=true
+type: eyes.io/runner-token
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner-init
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+automountServiceAccountToken: false
+{{- if .Values.rbac.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $account }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner-init
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    resourceNames:
+      - {{ $secret }}
+    verbs:
+      - get
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $account }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner-init
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $account }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $account }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner-init
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        {{- range $api.ports }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      {{- with $api.cidrs }}
+      to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Plain Helm ignores Argo hooks. A new name avoids changing an immutable Job on upgrade.
+  name: {{ $base }}-init-{{ .Release.Revision }}
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner-init
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        {{- $selector | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $account }}
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: {{ $r.architecture }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "eyes.podSecurityContext" $user | nindent 8 }}
+      containers:
+        - name: runner-init
+          image: {{ include "eyes.scanner.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - init-runner-token
+            - --namespace
+            - {{ .Release.Namespace | quote }}
+            - --secret
+            - {{ $secret | quote }}
+          securityContext:
+            {{- include "eyes.containerSecurityContext" $user | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 96Mi
+          volumeMounts:
+            - name: api
+              mountPath: /var/run/eyes-api
+              readOnly: true
+      volumes:
+        - name: api
+          projected:
+            defaultMode: 288 # 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+{{- end }}

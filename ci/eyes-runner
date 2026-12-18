@@ -10,6 +10,7 @@ import shutil
 import stat
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -17,8 +18,10 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import random
 import re
+import secrets
 import shlex
 import signal
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -790,6 +793,80 @@ class ConfigurationError(Exception):
     """Only static field names and remedies may appear in an operator log."""
 
 
+def runner_secret_api(namespace, name):
+    """The bootstrap Job alone has a projected token and CA for this one Secret."""
+    label = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
+    if not re.fullmatch(label, namespace) or not re.fullmatch(label, name):
+        raise ConfigurationError("Expected a namespace and runner Secret name")
+    api = Path("/var/run/eyes-api")
+    context = ssl.create_default_context(cafile=str(api / "ca.crt"))
+    path = f"/api/v1/namespaces/{namespace}/secrets/{name}"
+    headers = {"Authorization": "Bearer " + (api / "token").read_text().strip(),
+               "Content-Type": "application/merge-patch+json"}
+
+    def call(method, patch=None):
+        # No proxy, redirects or API error bodies in logs.
+        conn = http.client.HTTPSConnection(os.environ["KUBERNETES_SERVICE_HOST"],
+                                           int(os.environ["KUBERNETES_SERVICE_PORT"]),
+                                           context=context, timeout=8)
+        try:
+            conn.request(method, path, json.dumps(patch) if patch else None, headers)
+            response = conn.getresponse()
+            if response.status == 409 and patch is not None:
+                return None
+            if response.status != 200:
+                raise ConfigurationError(f"Runner Secret {method} failed (HTTP {response.status})")
+            return json.load(response)
+        finally:
+            conn.close()
+
+    return call
+
+
+def initialize_runner_token(call):
+    for _ in range(3):
+        secret = call("GET")
+        if secret.get("type") != "eyes.io/runner-token":
+            raise ConfigurationError("Unexpected Secret type. Refusing to modify it.")
+        data = secret.get("data") or {}
+        if data or secret.get("immutable"):
+            if (secret.get("immutable") is True and set(data) == {"runner-token"}
+                    and re.fullmatch(rb"eyes_scan_[A-Za-z0-9_-]{43}",
+                                     base64.b64decode(data["runner-token"], validate=True))):
+                return "Runner key already initialized"
+            raise ConfigurationError("Unexpected runner Secret data. Check the Secret and tokenGeneration.")
+
+        # Compare-and-set prevents concurrent initializers from replacing each other's keys.
+        version = secret["metadata"]["resourceVersion"]
+        if not version:
+            raise ConfigurationError("Missing runner Secret resourceVersion")
+        key = "eyes_scan_" + secrets.token_urlsafe(32)
+        patch = {"metadata": {"resourceVersion": version},
+                 "data": {"runner-token": base64.b64encode(key.encode()).decode()},
+                 "immutable": True}
+        result = call("PATCH", patch)
+        if result is not None:
+            if result.get("immutable") is not True or result.get("data") != patch["data"]:
+                raise ConfigurationError("Runner Secret initialization was not confirmed")
+            return "Runner key initialized"
+    raise ConfigurationError("Concurrent updates to runner Secret. Retry synchronization.")
+
+
+def init_runner_token(args):
+    try:
+        print(initialize_runner_token(runner_secret_api(args.namespace, args.secret)))
+        return 0
+    except ConfigurationError as err:
+        print(err, file=sys.stderr)
+    except ssl.SSLError:
+        print("Runner initialization failed. Check Kubernetes API TLS and CA.", file=sys.stderr)
+    except (OSError, http.client.HTTPException):
+        print("Runner initialization failed. Check API reachability and projected credentials.", file=sys.stderr)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        print("Runner initialization failed. Check API response and Secret format.", file=sys.stderr)
+    return 1
+
+
 def validate_sources(config):
     if not isinstance(config, dict) or not isinstance(config.get("registries"), dict) or not config["registries"]:
         raise ConfigurationError("sources.registries must list at least one registry")
@@ -1034,6 +1111,12 @@ def main():
         print(scan_child())
         return 0
     parser = argparse.ArgumentParser()
+    if sys.argv[1:2] == ["init-runner-token"]:
+        parser.prog += " init-runner-token"
+        parser.description = "Initialize the Eyes runner Secret from the in-cluster Helm Job."
+        parser.add_argument("--namespace", required=True)
+        parser.add_argument("--secret", required=True, help="name of the dedicated Secret")
+        return init_runner_token(parser.parse_args(sys.argv[2:]))
     if sys.argv[1:2] == ["cleanup"]:
         parser.add_argument("--work-dir", required=True, help="absolute private scan directory (0700)")
         args = parser.parse_args(sys.argv[2:])

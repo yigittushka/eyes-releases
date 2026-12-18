@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Eyes chart values",
-  "description": "Every object is closed: a key the chart does not know is refused before anything is installed. Secrets are referenced by the name of an existing Secret and a key in it, never given.",
+  "description": "Every object is closed. Secrets are referenced by name or generated inside the cluster, never supplied as values.",
   "type": "object",
   "additionalProperties": false,
   "required": ["image", "platform", "console", "database", "license", "networkPolicy"],
@@ -51,6 +51,8 @@
         "image": { "$ref": "#/definitions/image" },
         "imageRegistry": { "$ref": "#/properties/image/properties/registry" },
         "architecture": { "enum": ["amd64", "arm64"] },
+        "autoGenerateToken": { "type": "boolean" },
+        "tokenGeneration": { "type": "integer", "minimum": 1, "maximum": 99999 },
         "existingSecret": { "$ref": "#/definitions/name" },
         "registrySecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
         "sourcesSecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
@@ -61,6 +63,10 @@
         "resources": { "$ref": "#/definitions/resources" },
         "egress": { "type": "array", "items": { "type": "object" } }
       },
+      "allOf": [{
+        "if": { "required": ["autoGenerateToken"], "properties": { "autoGenerateToken": { "const": true } } },
+        "then": { "required": ["image", "architecture", "tokenGeneration"] }
+      }],
       "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
       "then": {
         "required": ["platformUrl", "image", "architecture", "existingSecret", "credentialsRevision", "parallel", "scratchSize", "resources", "egress"],

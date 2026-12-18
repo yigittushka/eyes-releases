@@ -1,6 +1,6 @@
 # Быстрый локальный пилот Eyes (PostgreSQL платформы + platform + console).
 # Подходит для первичной оценки в Community-режиме (до 10 сервисов, до 2 стендов) или с LICENSE_KEY.
-# Для промышленного деплоя в Kubernetes используйте Helm-чарт (./eyes-0.2.7.tgz), values-quickstart.yaml и INSTALL.md.
+# Для промышленного деплоя в Kubernetes используйте Helm-чарт (./eyes-0.2.8.tgz), values-quickstart.yaml и INSTALL.md.
 #
 # После загрузки образов и создания .env из INSTALL.md §5 выполните
 #   docker compose --env-file .env -f compose.yaml up -d --wait --wait-timeout 180

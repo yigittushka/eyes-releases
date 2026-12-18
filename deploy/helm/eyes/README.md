@@ -6,7 +6,8 @@
 
 ## Что положить до установки
 
-Чарт не создаёт Secret и не принимает секретов в значениях — только имя существующего Secret и ключ в нём. Годится секрет от Vault Agent, External Secrets или положенный руками.
+Не передавайте секреты в values или параметрах Argo CD. Укажите имена существующих Secret и ключи в них.
+Для раннера можно [создать ключ в кластере](#автоматический-ключ-раннера). По умолчанию эта возможность выключена.
 
 | Значение | Что в секрете |
 |---|---|
@@ -21,7 +22,7 @@
 | `manifests.publishTokenSecret` | токен сборок для проверки и публикации манифестов |
 | `mcp.tokensSecret` | пары `клиент=токен` для MCP |
 | `image.pullSecrets` | доступ к реестру образов |
-| `scanner.existingSecret` | ключ `runner-token` для очереди Eyes |
+| `scanner.existingSecret` | в ручном режиме ключ `runner-token` для очереди Eyes |
 | `scanner.registrySecret` | Secret типа `kubernetes.io/dockerconfigjson` с правами pull на образы приложений |
 | `scanner.sourcesSecret` | для ручного режима вместо `registrySecret` укажите Secret с ключом `sources` |
 
@@ -117,7 +118,77 @@ HTTPS до адреса Jenkins в `networkPolicy.platformEgress`. Eyes Scanner 
 
 Для автоматического выбора доступа нужен образ с поддержкой `EYES_REGISTRY_CONFIG`.
 Исходный сканер версии 0.2.6 поддерживает только ручной режим с файлом `sources`.
-Платформа и консоль 0.2.6 совместимы с обновлённым сканером.
+Сканер 0.2.7 поддерживает `registrySecret` с готовым ключом. Для автоматической генерации
+используйте новый образ, в справке которого есть команда `init-runner-token`. В 0.2.7 её нет.
+
+##### Автоматический ключ раннера
+
+Для первой установки выполните два полных Sync. Оба раза используйте тот же релиз, кластер и namespace.
+В уже работающей установке с внешним раннером сначала запланируйте переключение. Все исполнители
+делят один ключ, поэтому прежние VM и Jenkins потеряют доступ после переключения.
+
+**1. Подготовьте ключ и проверьте права.** Для установки без сканера добавьте в текущие значения
+настройки ниже. Убедитесь, что Argo CD читает этот файл в `Application → Details → Manifest → spec.source.helm.valueFiles`
+или в соответствующем элементе `spec.sources`. Укажите digest совместимого образа в `images.values.yaml`
+или в `scanner.image.digest`. Для зеркала берите фактический digest образа в нём.
+
+```yaml
+scanner:
+  autoGenerateToken: true
+  enabled: false
+```
+
+* В Argo CD откройте **Applications → eyes → Details → Summary**. Запишите Project и Destination.
+  В **Settings → Projects → ваш проект → Summary** проверьте ограничения для namespaced-ресурсов.
+  Нужны `Secret`, `ServiceAccount`, `batch/Job`, `rbac.authorization.k8s.io/Role` и `RoleBinding`,
+  а при включённых сетевых политиках ещё `networking.k8s.io/NetworkPolicy`. Для рабочего запуска нужен `apps/Deployment`.
+  Если раздел проектов скрыт, ориентируйтесь на результат Sync.
+* При Auto-Sync первый коммит уже применит подготовку. Перед слиянием проверьте, что в нём нет посторонних изменений.
+  При ручной синхронизации откройте **Diff**. Для подготовки с теми же остальными values и версией чарта
+  Deployment платформы и консоли остаются прежними. **Dry Run** не запускает Job.
+* Выполните **Sync → Synchronize** для всего приложения. Выбор отдельных ресурсов пропускает hooks.
+  Оставьте Force и Replace выключенными. В **Last Sync Result → Resources** найдите Job `eyes-init-1`
+  и результат `Succeeded`. После успеха Argo CD удаляет Job. При ошибке откройте Pod этого Job → Logs.
+  Для имени релиза `eyes` в дереве останется Secret `eyes-runner-1`. Открывать его содержимое не нужно.
+* При прямом Helm используйте `--wait --wait-for-jobs` и проверяйте результат Job соответствующей ревизии.
+
+| Что видно | Что проверить |
+|---|---|
+| `permission denied` для `applications, sync` | Право пользователя запустить Sync в Argo CD |
+| `not permitted in project` | Ограничения AppProject на указанный ресурс и назначение |
+| `forbidden` при применении Role, RoleBinding или Secret, `attempting to grant` | Права учётной записи Argo CD в целевом кластере |
+| `Runner Secret GET failed (HTTP 403)` или `PATCH ... 403` | Role и RoleBinding для `eyes-runner-init`, правила допуска к Secret |
+| `ImagePullBackOff` или `Pending` | Доступ к образу сканера через `image.pullSecrets`, digest и архитектура узла |
+| Неизвестная команда `init-runner-token` | Проверьте digest сканера. Для старого образа отключите автогенерацию и используйте готовый Secret |
+| Ошибка TLS или тайм-аут Job | `kube-root-ca.crt`, маршрут до Kubernetes API, порты и адреса в `networkPolicy.kubernetesApi` |
+
+**2. Подключите сканер.** Измените тот же блок, сохранив образ и `autoGenerateToken: true`.
+Поставьте `enabled: true`, задайте `platformUrl`, `registrySecret` и `parallel` по примеру ниже.
+Параметр `existingSecret` оставьте со значением по умолчанию. Уберите отдельное назначение
+`EYES_SCAN_RUNNER_TOKEN` из `platform.extraEnv`. Если раньше выдавали ключ через UI, отзовите его
+перед переключением после остановки прежних исполнителей. При отключении автоматического режима
+платформа снова использует сохранённый в БД хеш ручного ключа, если он не был отозван.
+
+После полного Sync дождитесь готовности всех реплик платформы и сканера. В **Подключения → Источники →
+Автосканирование → Настроить** проверьте «Ключ задан при установке». Для первого запуска выберите
+Eyes Scanner (в старом интерфейсе Linux / VM), один стенд, один сервис без манифеста и один поток.
+Отключите «После публикации образа» и сохраните. Проверьте свежий контакт и статус «Готово» у выбранного digest.
+Успешный Job проверяет создание ключа. Доступ к реестру приложений проверяет первое реальное задание.
+
+**Как устроено обновление.** В волне −2 чарт подготавливает Secret без `data`, отдельную учётную запись
+и разрешение `get` и `patch` только для этого имени. При `rbac.create: false` такое разрешение должно
+уже существовать. В волне −1 Sync hook запускает встроенную в образ команду `init-runner-token`.
+Она создаёт 32 случайных байта, сохраняет ключ
+и делает Secret неизменяемым одним условным PATCH. При повторном Sync Job проверяет существующий ключ.
+В волне 0 платформа получает ссылку на ключ через `secretKeyRef`, сканер монтирует его файлом.
+Доступ к API Secret нужен только Job. Тело ключа в манифестах и логах Job отсутствует.
+
+Для ротации увеличьте `scanner.tokenGeneration` с 1 до 2 и выполните полный Sync. Новое имя Secret
+обновит оба Deployment. При потере Secret или восстановлении после отката также выберите новый номер.
+До завершения выката возможны краткие отказы авторизации. После успешного перехода проверьте удаление
+прежнего Secret через Prune. Не используйте повторно старые номера и не удаляйте активный Secret.
+
+##### Ручной ключ и общие параметры подключения
 
 ```yaml
 scanner:
@@ -128,7 +199,7 @@ scanner:
   parallel: 1
 ```
 
-1. В namespace установки подготовьте Secret `eyes-runner` с ключом `runner-token`. Сохраните в нём
+1. Только в ручном режиме подготовьте в namespace установки Secret `eyes-runner` с ключом `runner-token`. Сохраните в нём
    выпущенный в консоли ключ раннера без префикса Bearer. Ключи CI и уведомлений для этого не подходят.
 2. Укажите в `scanner.registrySecret` имя существующего Secret с ключом `.dockerconfigjson` в том же
    namespace. Используйте отдельную учётную запись с правом pull только на нужные проекты. Одна запись
@@ -151,7 +222,7 @@ scanner:
 Учитывается порт. Если в `auths` есть пути, выбирается самый длинный совпадающий путь по полным
 сегментам. Например, `shop` подходит к `shop/orders` и не подходит к `shop-test/orders`.
 Сканер читает Secret после получения каждого задания. После обновления файла kubelet следующий запуск
-задания использует новый доступ. После ротации ключа раннера, ручного `sources` или внешнего CA
+задания использует новый доступ. После ротации ручного ключа раннера, файла `sources` или внешнего CA
 увеличьте строку `scanner.credentialsRevision` и повторите Sync.
 
 Поддерживаются `auth` либо `username` и `password`, HTTPS Basic и обмен на Bearer с правом pull
@@ -272,7 +343,7 @@ endpoint в `networkPolicy.platformEgress`. Порог деградации HTTP
 ## Установка
 
 ```bash
-helm upgrade --install eyes ./eyes-0.2.7.tgz --namespace eyes --create-namespace \
+helm upgrade --install eyes ./eyes-0.2.8.tgz --namespace eyes --create-namespace \
   -f eyes-site.yaml -f images.values.yaml --wait
 ```
 
@@ -282,6 +353,7 @@ helm upgrade --install eyes ./eyes-0.2.7.tgz --namespace eyes --create-namespace
 
 ## Что делает чарт
 
+- **Автогенерация ключа.** При `scanner.autoGenerateToken: true` отдельная роль и Job находятся в `templates/runner-token.yaml`. Для проверки прав передайте отрендеренный шаблон и digest образа сканера.
 - **Права.** Для каждого пространства имён из `kubernetes.stands` и `kubernetes.extraNamespaces` создаются Role и RoleBinding: `get` и `list` на то, что читает платформа (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, HPA, Pod, Service, EndpointSlice, Ingress и NetworkPolicy), с `kubernetes.calico` — ещё политики и наборы Calico. Ресурса `secrets` нет. ClusterRole для глобальных объектов Calico — `rbac.clusterRole`. Этот файл ролей отдаётся службе безопасности: `helm template … --show-only templates/rbac.yaml`.
 - **Под.** Не от root (UID — значением), корневая файловая система только для чтения, запись — в тома в памяти, все возможности сняты, seccomp `RuntimeDefault`. Запросы и пределы ресурсов, пробы, бюджет прерываний, разнесение реплик по узлам. Обновление — новая реплика готова раньше, чем уходит старая.
 - **Сеть.** NetworkPolicy: платформу достигают только консоль и `networkPolicy.platformFrom`; выходит она только к DNS, к API кластера и туда, что перечислено в `networkPolicy.platformEgress` (база, сервер настроек, трассы, сервисы стендов). Консоль выходит только к платформе.

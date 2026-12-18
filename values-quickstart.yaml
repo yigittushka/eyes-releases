@@ -7,7 +7,7 @@
 #   kubectl -n eyes create secret generic eyes-admin --from-literal=password='<пароль-админа>'
 #
 # Установка (images.values.yaml передаётся последним, чтобы зафиксированные дайджесты всегда имели приоритет):
-#   helm upgrade --install eyes ./eyes-0.2.7.tgz --namespace eyes --create-namespace \
+#   helm upgrade --install eyes ./eyes-0.2.8.tgz --namespace eyes --create-namespace \
 #     -f eyes-site.yaml -f images.values.yaml --wait
 
 image:

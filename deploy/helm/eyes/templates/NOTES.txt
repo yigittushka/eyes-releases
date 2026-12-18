@@ -1,9 +1,17 @@
 Eyes {{ .Chart.AppVersion }}: platform ({{ .Values.platform.replicas }}) and console ({{ .Values.console.replicas }}) in {{ .Release.Namespace }}.
 
-The chart creates no Secret. These must exist in {{ .Release.Namespace }}:
+{{- if .Values.scanner.autoGenerateToken }}
+Runner key: Job initializes {{ include "eyes.runnerSecret" . }} in {{ .Release.Namespace }}.
+{{- if not .Values.scanner.enabled }}
+Preparation only. After Job success set scanner.enabled=true to connect both workloads.
+{{- end }}
+{{- end }}
+These Secrets must exist in {{ .Release.Namespace }}:
   - {{ .Values.database.secret.name }} (database)
 {{- if .Values.scanner.enabled }}
+{{- if not .Values.scanner.autoGenerateToken }}
   - {{ .Values.scanner.existingSecret }} (runner-token for Eyes Scanner)
+{{- end }}
 {{- with .Values.scanner.registrySecret }}
   - {{ . }} (.dockerconfigjson for automatic registry access)
 {{- end }}

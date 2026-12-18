@@ -300,6 +300,12 @@
 {{- $env = append $env (dict "name" "JDK_JAVA_OPTIONS" "value" "-Djavax.net.ssl.trustStore=/etc/eyes/truststore/cacerts.p12 -Djavax.net.ssl.trustStoreType=PKCS12") -}}
 {{- end -}}
 {{- end -}}
+{{- with $v.scanner -}}
+{{- if and .enabled .autoGenerateToken -}}
+{{- $ref := dict "name" (include "eyes.runnerSecret" $) "key" "runner-token" -}}
+{{- $env = append $env (dict "name" "EYES_SCAN_RUNNER_TOKEN" "valueFrom" (dict "secretKeyRef" $ref)) -}}
+{{- end -}}
+{{- end -}}
 {{- $env = concat $env $p.extraEnv -}}
 apiVersion: apps/v1
 kind: Deployment

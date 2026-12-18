@@ -1,8 +1,8 @@
 # Eyes: the platform and its console. values.schema.json checks every key before anything is installed: a misspelt
 # key is refused, not ignored.
 #
-# Secrets are never given here. Where the platform needs one, the values name an existing Secret and the key in it;
-# the Secret is laid by the installation's own means (Vault Agent, External Secrets, by hand). The chart creates none.
+# Never put secret values here. Reference existing Secrets by name. Only the optional scanner
+# bootstrap creates its own Secret, populated in the cluster after Helm rendering.
 
 # Images come by digest from one registry: a closed segment keeps them in its own.
 image:
@@ -79,7 +79,12 @@ scanner:
   # Optional mirror for the scanner image itself. Empty inherits image.registry.
   imageRegistry: ""
   architecture: amd64
-  # Existing Secret containing only the Eyes runner-token.
+  # Generate a key inside the cluster. With enabled=false only prepare the key, without
+  # starting the scanner or changing the platform. Requires an image with init-runner-token.
+  autoGenerateToken: false
+  # Increase to rotate the generated key and roll both workloads. Never reuse a generation.
+  tokenGeneration: 1
+  # Manual mode only. The generated Secret has a separate release-scoped name.
   existingSecret: eyes-runner
   # Recommended: existing kubernetes.io/dockerconfigjson Secret for application pulls.
   # The worker resolves image hosts and paths per job. No host list or sources file.
@@ -285,7 +290,8 @@ rbac:
   # For a UI connector, create an independent read-only <release>-reader in the release namespace.
   # Leave empty for the built-in platform reader. Does not enable a second source of Kubernetes data.
   readerNamespaces: []
-  # A Role and RoleBinding in every namespace read: get and list only, never secrets.
+  # Reader permissions and, if opted in, the separate runner bootstrap Role and RoleBinding.
+  # Set false only when the corresponding permissions are provisioned externally.
   create: true
   # Objects of the whole cluster (Calico's global policies, network sets, IP pools) need a ClusterRole.
   clusterRole: false
