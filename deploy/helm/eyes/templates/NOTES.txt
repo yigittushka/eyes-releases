@@ -40,8 +40,11 @@ These Secrets must exist in {{ .Release.Namespace }}:
 {{- with .Values.data.passwordSecret.name }}
   - {{ . }} (database catalogs)
 {{- end }}
-{{- with .Values.manifests.publishTokenSecret.name }}
+{{- with (.Values.manifests.publishTokenSecret | default dict).name }}
   - {{ . }} (manifest publishing token)
+{{- end }}
+{{- with (.Values.manifests.checkTokenSecret | default dict).name }}
+  - {{ . }} (manifest dryRun token)
 {{- end }}
 {{- if .Values.mcp.enabled }}
 {{- with .Values.mcp.tokensSecret.name }}

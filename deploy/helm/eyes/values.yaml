@@ -97,16 +97,20 @@ scanner:
   # Empty inherits the platform's corporate certificates from trust.
   caConfigMap: ""
   parallel: 1
-  scratchSize: 4Gi
+  # Per task, across all layers. The whole layer is never staged.
+  maxArtifactMiB: 512
+  # Shared tmpfs, charged to the container. Allow at least 64Mi overhead per task.
+  scratchSize: 640Mi
   resources:
     requests:
       cpu: 250m
-      memory: 512Mi
-      ephemeral-storage: 1Gi
+      memory: 1Gi
+      ephemeral-storage: 32Mi
     limits:
       cpu: "2"
+      # Leave at least 768Mi per parallel task in addition to scratchSize.
       memory: 1536Mi
-      ephemeral-storage: 5Gi
+      ephemeral-storage: 128Mi
   # In addition to DNS. Restrict destinations to the Eyes HTTPS endpoint and your artifact sources.
   egress:
     - ports:
@@ -205,7 +209,8 @@ settings:
     name: ""
     key: ""
   label: ""
-  # environment: profile, where the names differ.
+  # Map each stand to a profile or an ordered, comma-separated string such as "test,qa7,otel".
+  # An unlisted stand uses its own name as the profile.
   profiles: {}
   teamsApplication: eyes
   teamsFile: teams.yaml
@@ -272,6 +277,7 @@ kubernetes:
   gatewayApi: false
   openShiftRoutes: false
   istioServiceEntries: false
+  istioRoutes: false
   argoCdApplications: false
   kedaScaledObjects: false
   strimziKafka: false
@@ -300,6 +306,9 @@ rbac:
 
 # Network segments, told by the address a service is published at: SEGMENT: host pattern, "*" for any part of a name.
 network:
+  # The first matching host pattern wins. Helm sorts these rules by zone name regardless of YAML key order.
+  # For a custom order, leave zones empty and set NETWORK_ZONES once in platform.extraEnv.
+  # Combining the two sources defines NETWORK_ZONES twice.
   zones: {}
   defaultSegment: ""
 
@@ -373,6 +382,10 @@ manifests:
   cacheEntries: 2000
   # The build token. Required to publish with OIDC or when sign-in is required for reading.
   publishTokenSecret:
+    name: ""
+    key: ""
+  # Optional dryRun-only Bearer. Use a distinct Secret key and token, never the publication credential.
+  checkTokenSecret:
     name: ""
     key: ""
 

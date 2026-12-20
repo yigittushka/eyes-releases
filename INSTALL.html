@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Eyes 0.2.8 — Офлайн-конфигуратор установки</title>
+  <title>Eyes 0.2.10 — Офлайн-конфигуратор установки</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -208,7 +208,7 @@
         </div>
         <div>
           <div class="title-row">
-            <h1 id="pageTitle">Установка Eyes 0.2.8</h1>
+            <h1 id="pageTitle">Установка Eyes 0.2.10</h1>
             <span class="pill" id="platformBadge">linux/amd64 · offline</span>
           </div>
           <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
@@ -635,7 +635,7 @@
 
   <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
   <script>
-    const VERSION = '0.2.8'.startsWith('{{') ? '0.2.8' : '0.2.8';
+    const VERSION = '0.2.10'.startsWith('{{') ? '0.2.10' : '0.2.10';
     const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
 
     document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
@@ -684,8 +684,25 @@
       return /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535 ? Number(value) : null;
     }
 
-    function validConsoleHost(host) {
-      return /^(?:\*\.)?[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$/.test(host);
+    function validDnsHost(host, oidc) {
+      const labels = host.split('.');
+      // java.net.URI.getHost() requires a letter at the start of the final label of a dotted DNS name.
+      return host.length <= 253 && labels.every(validNamespace)
+        && (!oidc || labels.length === 1 || /^[a-z]/.test(labels.at(-1)));
+    }
+
+    function validConsoleHost(host, oidc) {
+      // A wildcard is an Ingress rule, never a public OIDC origin.
+      const domain = oidc ? host : host.replace(/^\*\./, '');
+      return host.length <= 253 && validDnsHost(domain, oidc) && !ipAddress(host);
+    }
+
+    function validNamespace(value) {
+      return /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/.test(value);
+    }
+
+    function validObjectName(value) {
+      return value.length <= 253 && value.split('.').every(part => /^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/.test(part));
     }
 
     function validImageReference(image) {
@@ -701,7 +718,7 @@
 
     function parseDbPort(jdbcUrl) {
       // One NetworkPolicy port must cover every host in a PostgreSQL failover URL.
-      const m = /^jdbc:postgresql:\/\/([^/?\s]+)\/[^\s]*$/i.exec(jdbcUrl);
+      const m = /^jdbc:postgresql:\/\/([^/?\s]+)\/[^@\s]*$/.exec(jdbcUrl);
       if (!m || /[?&;](user(name)?|(ssl)?password)=/i.test(jdbcUrl)) return null;
       const ports = m[1].split(',').map(host => {
         const parts = /^(?:[\w.-]+|\[[a-f\d:.]+\])(?::(\d+))?$/i.exec(host);
@@ -711,7 +728,11 @@
     }
 
     function issuerPort(issuer) {
-      if (!/^https:\/\/[^/@?#\s\\]+(\/[^?#\s\\]*)?$/.test(issuer)) return null;
+      // Validate the raw authority and path. The browser normalises malformed hosts and escapes.
+      const parts = /^https:\/\/(\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?(\/[^?#\s\\]*)?$/.exec(issuer);
+      if (!parts || /[%](?![0-9a-fA-F]{2})|[\x00-\x1f\x7f-\x9f<>"{}|^`\[\]]/.test(parts[2] || '')) return null;
+      const host = parts[1].toLowerCase();
+      if (!ipAddress(host) && !validDnsHost(host.replace(/\.$/, ''), true)) return null;
       try {
         return portNumber(new URL(issuer).port || '443');
       } catch { return null; }
@@ -1015,22 +1036,25 @@
         '# Без распаковки .tar.gz: читает фактические @sha256 из зеркала реестра и создаёт images.values.yaml',
         '(',
         '  set -e',
-        '  resolve_digest() {',
+        '  resolve_eyes_digest() {',
         '    ref="$1"',
         '    if command -v skopeo >/dev/null 2>&1; then',
-        '      skopeo inspect --format \'{{.Digest}}\' "docker://${ref}"',
+        '      digest=$(skopeo inspect --format \'{{.Digest}}\' "docker://${ref}") || return 1',
         '    elif command -v crane >/dev/null 2>&1; then',
-        '      crane digest "${ref}"',
+        '      digest=$(crane digest "${ref}") || return 1',
         '    else',
-        '      docker pull "${ref}" >/dev/null',
-        '      repo="${ref%:*}"',
-        '      docker inspect --format \'{{range .RepoDigests}}{{println .}}{{end}}\' "${ref}" | sed -n "s|^${repo}@||p" | head -n 1',
+        '      docker pull "${ref}" >/dev/null || return 1',
+        '      refs=$(docker inspect --format \'{{range .RepoDigests}}{{println .}}{{end}}\' "${ref}") || return 1',
+        '      digest=$(printf \'%s\\n\' "$refs" | awk -F@ -v repo="${ref%:*}" \'$1 == repo && NF == 2 {print $2; exit}\') || return 1',
         '    fi',
+        '    if [ "${#digest}" -ne 71 ] || ! printf \'%s\\n\' "$digest" | grep -Eq \'^sha256:[0-9a-f]{64}$\'; then',
+        '      echo "Не удалось получить digest $ref" >&2',
+        '      return 1',
+        '    fi',
+        '    printf \'%s\\n\' "$digest"',
         '  }',
-        `  platform_digest=$(resolve_digest ${pRef})`,
-        `  console_digest=$(resolve_digest ${cRef})`,
-        '  case "$platform_digest" in sha256:[0-9a-f]*) ;; *) echo "Не удалось получить digest eyes-platform" >&2; exit 1 ;; esac',
-        '  case "$console_digest" in sha256:[0-9a-f]*) ;; *) echo "Не удалось получить digest eyes-console" >&2; exit 1 ;; esac',
+        `  platform_digest=$(resolve_eyes_digest ${pRef})`,
+        `  console_digest=$(resolve_eyes_digest ${cRef})`,
         '  cat > images.values.yaml <<EOF',
         'platform:',
         '  nativeImage: true',
@@ -1041,7 +1065,7 @@
         '    digest: "${console_digest}"',
         'EOF',
         ...(uses(s.plan, 'VM') && !missingJvm ? [
-          `  if scanner_digest=$(resolve_digest ${scannerRef}) && printf "%s" "$scanner_digest" | grep -Eq "^sha256:[0-9a-f]{64}$"; then`,
+          `  if scanner_digest=$(resolve_eyes_digest ${scannerRef}); then`,
           '    cat >> images.values.yaml <<EOF',
           'scanner:',
           '  architecture: ' + (readers?.jvm?.platform || 'linux/amd64').split('/')[1],
@@ -1071,10 +1095,15 @@
       ]);
     }
 
+    function checkedCommands(lines) {
+      return ['(', '  set -e', ...lines.map(line => line ? '  ' + line : ''), ')'].join('\n');
+    }
+
     function buildSecretsCmd(s) {
       const ns = shQuote(s.namespace);
       const L = [
-        `kubectl create namespace ${ns} --dry-run=client -o yaml | kubectl apply -f -`,
+        `namespace_yaml=$(kubectl create namespace ${ns} --dry-run=client -o yaml)`,
+        'printf \'%s\\n\' "$namespace_yaml" | kubectl apply -f -',
         '',
         '# 1. Доступ к персональной PostgreSQL платформы (обязательно)',
         `kubectl -n ${ns} create secret generic ${shQuote(s.dbSecret)} \\`,
@@ -1107,7 +1136,7 @@
           `kubectl -n ${ns} create secret generic eyes-oidc \\`,
           "  --from-literal=client-secret='<oidc-client-secret>'");
       }
-      return L.join('\n');
+      return checkedCommands(L);
     }
 
     function buildHelmInstallCmd(s) {
@@ -1130,7 +1159,7 @@
         `helm upgrade --install eyes ${chartExpr} \\`,
         `  --namespace ${ns} --create-namespace \\`,
         '  -f eyes-site.yaml -f images.values.yaml --wait');
-      return L.join('\n');
+      return checkedCommands(L);
     }
 
     function buildArgoCdAppYaml(s) {
@@ -1165,6 +1194,13 @@
     }
 
     const probeTools = 'Для автоматической проверки нужны curl и один из инструментов — jq или python3.';
+    const upgradeNote = 'Для существующей БД сначала проверьте восстановление снимка PostgreSQL и прочитайте раздел 7 INSTALL.md. При первом переходе со схемы ниже V75 на V75 или выше до миграции остановите все старые реплики платформы и приостановите GitOps. Запустите одну новую реплику и проверьте миграции перед возвратом остальных.';
+
+    function consoleEndpoint(url, path) {
+      return url.startsWith('https://*.')
+        ? '"https://${EYES_CONSOLE_LABEL}' + url.slice('https://*'.length) + path + '"'
+        : shQuote(url + path);
+    }
 
     function consoleProbe(url) {
       return [
@@ -1183,10 +1219,10 @@
         '    fi',
         '  }',
         '  check_console() {',
-        `    auth=$(curl --max-time 5 -fsS -w '\\n%{http_code}' ${shQuote(url + '/platform/api/platform/auth/me')}) || return 1`,
+        `    auth=$(curl --max-time 5 -fsS -w '\\n%{http_code}' ${consoleEndpoint(url, '/platform/api/platform/auth/me')}) || return 1`,
         '    case "$auth" in *200) ;; *) return 1 ;; esac',
         `    printf '%s\\n' "\${auth%200}" | check_json '{"requireAuthentication":true,"signInAvailable":true}' || return 1`,
-        `    docs=$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' ${shQuote(url + '/docs.html')}) || return 1`,
+        `    docs=$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' ${consoleEndpoint(url, '/docs.html')}) || return 1`,
         '    [ "$docs" = 200 ]',
         '  }',
       ];
@@ -1198,6 +1234,12 @@
       return [
         '(',
         '  set -e',
+        ...(s.host.startsWith('*.') ? [
+          '  case "${EYES_CONSOLE_LABEL:-}" in',
+          `    ''|-*|*-|*[!a-z0-9-]*) echo 'Задайте EYES_CONSOLE_LABEL вместо * в ${s.host}.' >&2; exit 1 ;;`,
+          '  esac',
+          `  if [ "\${#EYES_CONSOLE_LABEL}" -gt ${Math.min(63, 254 - s.host.length)} ]; then echo 'Сократите EYES_CONSOLE_LABEL.' >&2; exit 1; fi`,
+        ] : []),
         `  kubectl -n ${ns} rollout status deploy/eyes-platform`,
         `  kubectl -n ${ns} rollout status deploy/eyes-console`,
         ...consoleProbe(url),
@@ -1205,7 +1247,7 @@
         `    echo 'Проверьте доступность входа, обязательность аутентификации и ответ /docs.html.' >&2`,
         '    exit 1',
         '  fi',
-        `  health=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' ${shQuote(url + '/platform/actuator/health')})`,
+        `  health=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' ${consoleEndpoint(url, '/platform/actuator/health')})`,
         `  if [ "$health" != 404 ]; then echo "Для /platform/actuator/health ожидается HTTP 404, получен $health." >&2; exit 1; fi`,
         `  echo 'Проверки пройдены. Откройте консоль, войдите и перейдите в раздел «Подключения».'`,
         ')',
@@ -1225,7 +1267,8 @@
       const p = s.plan;
       const runtime = p.executor !== 'OFF', builds = p.buildExecutor !== 'OFF';
       const compose = mode === 'compose';
-      const base = compose || !validConsoleHost(s.host) ? 'https://<адрес-прокси-Eyes>/platform' : 'https://' + s.host + '/platform';
+      const base = compose || s.host.startsWith('*.') || !validConsoleHost(s.host, s.oidc)
+        ? 'https://<адрес-прокси-Eyes>/platform' : 'https://' + s.host + '/platform';
       const lines = [
         'На стендах без манифеста — ' + executorLabel[p.executor],
         'После публикации образа — ' + executorLabel[p.buildExecutor],
@@ -1399,7 +1442,7 @@
             title: '1. Загрузка образов из корпоративного зеркала',
             note: 'Архив .tar.gz не требуется. Выполните в каталоге с compose.yaml.',
             code: [
-              `docker pull ${shQuote(compPlatformImg)}`,
+              `docker pull ${shQuote(compPlatformImg)} &&`,
               `docker pull ${shQuote(compConsoleImg)}`,
             ].join('\n'),
           } : {
@@ -1416,11 +1459,11 @@
           {
             id: 'c2',
             title: '2. Запуск стека (PostgreSQL + Platform + Console)',
-            note: 'Проверьте docker compose version и наличие --wait и --wait-timeout в docker compose up --help. При первом запуске создайте .env рядом с compose.yaml. Храните в нём пароли и теги образов. При повторном запуске используйте существующий файл и повторите команду запуска с выбранными параметрами.',
-            code: [
-              '# При первом запуске в новом каталоге (нужен openssl):',
-              '(',
-              `  set -eC`,
+            note: upgradeNote + ' Проверьте наличие --wait и --wait-timeout в docker compose up --help. При первом запуске команда создаст .env рядом с compose.yaml. При повторном запуске сохраните этот файл с паролями и проверьте выбранные теги образов.',
+            code: checkedCommands([
+              '# Для нового тома PostgreSQL создаём .env один раз. Для существующего тома сохраните его исходный .env.',
+              'if [ ! -f .env ]; then',
+              '  set -C',
               `  umask 077`,
               `  admin_pw=$(openssl rand -hex 24)`,
               `  db_pw=$(openssl rand -hex 24)`,
@@ -1428,9 +1471,9 @@
               `    printf 'EYES_ADMIN_PASSWORD=%s\\nEYES_DB_PASSWORD=%s\\n' "$admin_pw" "$db_pw"`,
               `    printf '%s\\n' ${shQuote('EYES_PLATFORM_IMAGE=' + compPlatformImg)} ${shQuote('EYES_CONSOLE_IMAGE=' + compConsoleImg)}`,
               '  } > .env',
-              ')',
+              'fi',
               '', '# Запуск с настройками из .env:', ...up,
-            ].join('\n'),
+            ]),
           },
           {
             id: 'c3',
@@ -1489,7 +1532,7 @@
         steps.push({
           id: 'k4a',
           title: '4. Публикация чарта и Application для Argo CD',
-          note: 'Для Helm-репозитория в Argo CD включите OCI (enableOCI: true). Укажите адрес реестра без схемы. Замените пример адреса Git своим и сохраните в каталоге eyes оба файла из valueFiles. Оставьте images.values.yaml последним.',
+          note: upgradeNote + ' В Application включена автоматическая синхронизация. Для Helm-репозитория в Argo CD включите OCI (enableOCI: true). Укажите адрес реестра без схемы. Замените пример адреса Git своим и сохраните в каталоге eyes оба файла из valueFiles. Оставьте images.values.yaml последним.',
           code: `# Публикация чарта в OCI-реестре\nhelm push ./eyes-${VERSION}.tgz ${shQuote('oci://' + s.registry + '/charts')}\n\n# Манифест Application\n${argoYaml}`,
           download: { filename: 'eyes-argocd.yaml', content: argoYaml },
         });
@@ -1497,7 +1540,7 @@
         steps.push({
           id: 'k4',
           title: '4. Проверка и установка чарта',
-          note: s.k8s ? `RBAC в eyes-rbac-for-sec.yaml включает get/list${s.watch ? '/watch' : ''} без доступа к Secret.` : 'Чтение локального K8s выключено — кластеры подключаются в UI; RBAC не создаётся.',
+          note: upgradeNote + ' ' + (s.k8s ? `RBAC в eyes-rbac-for-sec.yaml включает get/list${s.watch ? '/watch' : ''} без доступа к Secret.` : 'Чтение локального K8s выключено. Кластеры подключаются в UI, RBAC не создаётся.'),
           code: buildHelmInstallCmd(s),
         });
       }
@@ -1505,7 +1548,9 @@
       steps.push({
         id: 'k5',
         title: '5. Проверка готовности и первый вход',
-        note: `${probeTools} После зелёных проверок откройте https://${s.host} → Подключения → Источники.`,
+        note: s.host.startsWith('*.')
+          ? `${probeTools} Задайте EYES_CONSOLE_LABEL вместо * в ${s.host}. После проверок откройте этот адрес по HTTPS → Подключения → Источники.`
+          : `${probeTools} После зелёных проверок откройте https://${s.host} → Подключения → Источники.`,
         code: buildVerifyCmd(s),
       });
       return [...steps, ...last(6)];
@@ -1594,24 +1639,44 @@
       const compose = installMode === 'compose';
       const oidc = !compose && s.oidc;
       const networkHint = 'Укажите адрес сети и длину префикса в формате CIDR. Для отдельного адреса используйте /32 (IPv4) или /128 (IPv6).';
+      const namespaceHint = 'Используйте до 63 строчных латинских букв и цифр. Дефис допустим внутри имени.';
+      const objectHint = 'Укажите имя до 253 символов из строчных латинских букв, цифр, дефисов и точек. Каждая часть между точками начинается и заканчивается буквой или цифрой.';
+      const textFields = compose ? ['fCompPgImage', 'fCompAdmin'] : [
+        'fDbUrl', 'fDbUser', ...(oidc ? ['fOidcClient'] : []), ...(s.dns ? ['fResolver'] : []),
+        ...(s.segments ? ['fSegKey', 'fVlanVal', 'fDmzVal', 'fDbLabel'] : []),
+      ];
       const validations = [
+        ...textFields.map(id => [id, /[\x00-\x1f\x7f-\x9f]/.test($(id).value),
+          'Удалите управляющие символы из поля «' + document.querySelector('label[for="' + id + '"]').textContent + '».']),
         ['fCompRegistry', compose && s.compSource === 'mirror' && !validRegistry(s.compRegistry), 'Укажите зеркало реестра без схемы и учётных данных, например registry-mirror.example.test/eyes.'],
         ['fCompBind', compose && !ipAddress(s.compBind), 'Укажите IPv4- или IPv6-адрес хоста Docker. Для локального доступа используйте 127.0.0.1.'],
         ['fCompPort', compose && portNumber(s.compPort) === null, 'Укажите порт Docker Compose от 1 до 65535 цифрами.'],
         ['fCompPgImage', compose && !validImageReference(s.compPgImage), 'Укажите имя образа PostgreSQL без схемы и учётных данных. Для авторизации используйте хранилище Docker.'],
-        ['fHost', !compose && !validConsoleHost(s.host), 'Укажите домен консоли без схемы, пути и учётных данных.'],
+        ['fHost', !compose && !validConsoleHost(s.host, oidc), oidc
+          ? 'Укажите точное DNS-имя консоли для OIDC без схемы, пути и символа *. Каждая часть имени должна содержать от 1 до 63 символов.'
+          : 'Укажите DNS-имя консоли без схемы, пути и учётных данных. Каждая часть имени должна содержать от 1 до 63 символов.'],
+        ['fIngressClass', !compose && !validObjectName(s.ingressClass), 'IngressClass. ' + objectHint],
         ['fResolver', !compose && s.dns && /[@/?#]/.test(s.resolver), 'Укажите DNS-имя или адрес резолвера без схемы и учётных данных.'],
         ['fClusterDomain', !compose && s.dns && !/^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$/.test(s.clusterDomain), 'Укажите домен кластера без схемы и учётных данных.'],
         ['fRegistry', !compose && !validRegistry(s.registry), 'Укажите реестр без схемы и учётных данных, например registry.example.test:5443/team/eyes. Для входа используйте Pull Secret.'],
-        ['fDbUrl', !compose && s.dbPort === null, 'Проверьте JDBC URL PostgreSQL. Укажите адрес без логина, пароля и пароля ключа TLS (sslpassword). Используйте один общий порт от 1 до 65535 для всех узлов. По умолчанию используется 5432.'],
-        ['fIngressNs', !compose && (s.ingressNs ? !/^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/.test(s.ingressNs) : s.ingressCidrs.length === 0), 'Укажите namespace ingress-контроллера или его CIDR.'],
+        ['fNamespace', !compose && !validNamespace(s.namespace), 'Namespace установки. ' + namespaceHint],
+        ['fPullSecret', !compose && s.pullSecret !== '' && !validObjectName(s.pullSecret), 'Pull Secret. ' + objectHint],
+        ['fDbSecret', !compose && !validObjectName(s.dbSecret), 'Secret БД. ' + objectHint],
+        ['fTlsSecret', !compose && !validObjectName(s.tlsSecret), 'TLS Secret. ' + objectHint],
+        ['fCaCm', !compose && s.ca && !validObjectName(s.caCm), 'ConfigMap CA. ' + objectHint],
+        ['fStandName', !compose && s.k8s && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(s.standName), 'Имя стенда должно начинаться с латинской буквы или цифры. Допустимы также точка, дефис и подчёркивание. Максимум 64 символа.'],
+        ['fStandNs', !compose && s.k8s && !validNamespace(s.standNs), 'Namespace стенда. ' + namespaceHint],
+        ['fOidcClient', oidc && /[\s,]/.test(s.oidcClient), 'Укажите Client ID без пробелов и запятых.'],
+        ['fDbUrl', !compose && s.dbPort === null, 'Проверьте JDBC URL PostgreSQL. Укажите адрес с префиксом jdbc:postgresql:// без логина, пароля, пароля ключа TLS (sslpassword) и символа @. Используйте один общий порт от 1 до 65535 для всех узлов. По умолчанию используется 5432.'],
+        ['fIngressNs', !compose && (s.ingressNs ? !validNamespace(s.ingressNs) : s.ingressCidrs.length === 0), 'Укажите namespace ingress-контроллера или его CIDR.'],
         ['fIngressCidrs', !compose && s.ingressCidrs.some(cidr => !validCidr(cidr) || cidr.endsWith('/0')), 'Проверьте CIDR источников Ingress. Префикс /0 открывает доступ всем. ' + networkHint],
         ['fPlatformTargets', !compose && s.platformTargets.some(item => !validCidr(item.cidr) || item.cidr.endsWith('/0') || !item.port), 'Укажите CIDR с ненулевым префиксом и TCP-портом от 1 до 65535, например 192.0.2.10/32:6443.'],
         ['fDbCidr', !compose && !s.dbCidrs.every(validCidr), 'Проверьте CIDR базы данных. ' + networkHint],
-        ['fOidcIssuer', oidc && issuerPort(s.oidcIssuer) === null, 'Укажите HTTPS-адрес Issuer без учётных данных, параметров запроса и фрагмента.'],
+        ['fOidcIssuer', oidc && issuerPort(s.oidcIssuer) === null, 'Укажите HTTPS-адрес Issuer с точным DNS-именем или IP-адресом, без учётных данных, параметров запроса и фрагмента. Если нужен порт, укажите от 1 до 5 цифр в диапазоне 1–65535.'],
         ['fOidcCidrs', oidc && !s.oidcCidrs.every(validCidr), 'Перечислите сети OIDC через запятую. ' + networkHint],
       ];
-      for (const [id, invalid] of validations) $(id).setAttribute('aria-invalid', String(invalid));
+      const invalidFields = new Set(validations.filter(([, invalid]) => invalid).map(([id]) => id));
+      for (const [id] of validations) $(id).setAttribute('aria-invalid', String(invalidFields.has(id)));
       const error = validations.find(([, invalid]) => invalid);
       $('btnCopyMd').disabled = $('btnDownloadMd').disabled = !!error;
       if (error) {

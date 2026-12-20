@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 
 ARTIFACTS = Path(".eyes-reader")
@@ -255,25 +256,66 @@ def settings_label_args(environment):
     return ["--settings-label", environment["EYES_SETTINGS_LABEL"]] if "EYES_SETTINGS_LABEL" in environment else []
 
 
-def is_publication_allowed(environment):
-    if environment.get("EYES_PUBLISH") != "true":
-        return False
-    if (environment.get("CI_PIPELINE_SOURCE") == "merge_request_event"
+def trusted_branch(environment, *, require_gitlab=False):
+    if (environment.get("CI_PIPELINE_SOURCE") in ("merge_request_event", "external_pull_request_event")
             or environment.get("GITHUB_EVENT_NAME", "").startswith("pull_request")
             or environment.get("CHANGE_ID")):
         return False
-    if environment.get("GITLAB_CI") == "true" or "CI_PIPELINE_SOURCE" in environment or "CI_COMMIT_REF_PROTECTED" in environment:
+    if (require_gitlab or environment.get("GITLAB_CI") == "true" or "CI_PIPELINE_SOURCE" in environment
+            or "CI_COMMIT_REF_PROTECTED" in environment):
         return (environment.get("CI_COMMIT_REF_PROTECTED") == "true"
                 and bool(environment.get("CI_COMMIT_BRANCH"))
                 and not environment.get("CI_COMMIT_TAG"))
     return True
 
 
-def invoke(reader, action, arguments, environment):
+def validate_check(reader, environment):
+    token = environment.get("EYES_CHECK_TOKEN")
+    if not token:
+        return
+    if not trusted_branch(environment, require_gitlab=True):
+        raise Failed("Authenticated Eyes checks require a protected GitLab branch outside merge requests.")
+    if (not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", token) or token.startswith(("eyes_scan_", "eyes_pub_"))
+            or any(token == environment.get(key, "").strip() for key in ("EYES_RUNNER_TOKEN", "EYES_SCAN_RUNNER_TOKEN",
+                                                                        "EYES_SCAN_EVENT_TOKEN"))):
+        raise Failed("Set a valid dedicated EYES_CHECK_TOKEN.")
+    if any(arg.split("=", 1)[0] == "--platform" for arg in reader):
+        raise Failed("Configure the check destination only via EYES_PLATFORM_URL.")
+    url = need(environment, "EYES_PLATFORM_URL")
     try:
-        result = subprocess.run([*reader, action, *arguments], env=environment, check=False, shell=False)
+        base = urlsplit(url)
+        if (not base.hostname or base.port == 0 or base.username is not None
+                or re.search(r"[\s\\?#\x00-\x1f\x7f]", url)
+                or not (base.scheme == "https" or base.scheme == "http" and base.hostname in ("127.0.0.1", "localhost", "::1"))):
+            raise ValueError
+    except ValueError:
+        raise Failed("Authenticated checks require a trusted HTTPS EYES_PLATFORM_URL (HTTP only on loopback).") from None
+
+
+def invoke(reader, action, arguments, environment):
+    child = environment.copy()
+    for name in ("REGISTRY_CHECK_TOKEN", "REGISTRY_PUBLISH_TOKEN", "PLATFORM_REGISTRY_CHECK_TOKEN",
+                 "PLATFORM_REGISTRY_PUBLISH_TOKEN", "PLATFORM_REGISTRY_CHECKTOKEN", "PLATFORM_REGISTRY_PUBLISHTOKEN",
+                 "EYES_SCAN_RUNNER_TOKEN", "EYES_SCAN_EVENT_TOKEN", "MCP_TOKENS",
+                 "ARTIFACTORY_TOKEN", "ARTIFACTORY_API_KEY"):
+        child.pop(name, None)
+    for name in ("EYES_RUNNER_TOKEN", "EYES_TOKEN", "EYES_CHECK_TOKEN"):
+        value = child.pop(name, "")
+        if value and any(arg == value or arg.endswith("=" + value) or (len(value) >= 32 and value in arg)
+                         for arg in [*reader, *arguments]):
+            raise Failed("Do not pass Eyes credentials in arguments.")
+    credential = {"check": "EYES_CHECK_TOKEN", "publish": "EYES_TOKEN"}.get(action)
+    secret = environment.get(credential)
+    if secret:
+        child[credential] = secret
+    try:
+        result = subprocess.run([*reader, action, *arguments], env=child, check=False, shell=False,
+                                capture_output=bool(secret))
     except OSError:
         raise Failed("Could not start the Eyes reader for %s." % action) from None
+    if secret:
+        for stream, output in ((sys.stdout, result.stdout), (sys.stderr, result.stderr)):
+            stream.buffer.write(output.replace(os.fsencode(secret), b"[REDACTED]"))
     if result.returncode:
         if action == "check" and result.returncode == 1:
             raise Failed("Eyes detected a breaking change. The manifest did not pass the check.", 1)
@@ -302,21 +344,21 @@ def scan_into(reader, manifest, environment):
         scan_args.extend(("--commit", commit))
     if repository and options.isdisjoint({"--repository", "--declared"}):
         scan_args.extend(("--repository", repository))
-    # Scan never receives the publication token.
-    public_environment = {key: value for key, value in environment.items() if key != "EYES_TOKEN"}
-    invoke(reader, "scan", [*scan_args, "--out", str(manifest)], public_environment)
+    invoke(reader, "scan", [*scan_args, "--out", str(manifest)], environment)
     return read_file(manifest, MAX_MANIFEST)
 
 
 def stage(reader, directory, environment, checked):
     scope = receipt_scope(environment, checked)
+    if checked:
+        validate_check(reader, environment)
     with tempfile.TemporaryDirectory(prefix="working-", dir=directory) as temporary:
         manifest = Path(temporary) / MANIFEST
         scanned = scan_into(reader, manifest, environment)
         manifest.chmod(0o400)
         if checked:
-            public_environment = {key: value for key, value in environment.items() if key != "EYES_TOKEN"}
-            invoke(reader, "check", ["--manifest", str(manifest), *destination_of(environment), *settings_label_args(environment), "--fail-on-breaking", "true"], public_environment)
+            invoke(reader, "check", ["--manifest", str(manifest), *destination_of(environment),
+                                     *settings_label_args(environment), "--fail-on-breaking", "true"], environment)
             if read_file(manifest, MAX_MANIFEST) != scanned:
                 raise Failed("Manifest changed during the check.")
         receipt = Path(temporary) / (CHECK_RECEIPT if checked else SCAN_RECEIPT)
@@ -360,7 +402,10 @@ def main(arguments=None, environment=None):
         if arguments not in (["scan"], ["check"], ["publish"]):
             raise Failed("Run eyes-reader-job.py scan, check or publish.")
         action = arguments[0]
-        if action == "publish" and not is_publication_allowed(environment):
+        check_token = environment.get("EYES_CHECK_TOKEN", "").strip()
+        if action != "scan" and check_token and check_token == environment.get("EYES_TOKEN", "").strip():
+            raise Failed("Use distinct EYES_CHECK_TOKEN and EYES_TOKEN.")
+        if action == "publish" and (environment.get("EYES_PUBLISH") != "true" or not trusted_branch(environment)):
             raise Failed("Eyes publication requires EYES_PUBLISH=true on a deployment branch (a protected branch in GitLab).")
         directory = ARTIFACTS
         if directory.is_symlink() or (directory.exists() and not directory.is_dir()):

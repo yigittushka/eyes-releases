@@ -187,6 +187,7 @@
 {{- end -}}
 {{- if $v.kubernetes.gatewayApi -}}{{- $env = append $env (dict "name" "KUBERNETES_GATEWAY_API" "value" "true") -}}{{- end -}}
 {{- if $v.kubernetes.openShiftRoutes -}}{{- $env = append $env (dict "name" "KUBERNETES_OPENSHIFT_ROUTES" "value" "true") -}}{{- end -}}
+{{- if $v.kubernetes.istioRoutes -}}{{- $env = append $env (dict "name" "KUBERNETES_ISTIO_ROUTES" "value" "true") -}}{{- end -}}
 {{- if $v.kubernetes.istioServiceEntries -}}{{- $env = append $env (dict "name" "KUBERNETES_ISTIO_SERVICE_ENTRIES" "value" "true") -}}{{- end -}}
 {{- if $v.kubernetes.argoCdApplications -}}{{- $env = append $env (dict "name" "KUBERNETES_ARGO_CD_APPLICATIONS" "value" "true") -}}{{- end -}}
 {{- if $v.kubernetes.kedaScaledObjects -}}{{- $env = append $env (dict "name" "KUBERNETES_KEDA_SCALED_OBJECTS" "value" "true") -}}{{- end -}}
@@ -236,6 +237,8 @@
 {{- if $auth.analysisPublic -}}{{- $env = append $env (dict "name" "EYES_ANALYSIS_PUBLIC" "value" "true") -}}{{- end -}}
 {{- $oidc := $auth.oidc -}}
 {{- if $oidc.enabled -}}
+{{- include "eyes.validateOidcUrl" (dict "key" "issuerUrl" "url" $oidc.issuerUrl) -}}
+{{- include "eyes.validateOidcUrl" (dict "key" "publicUrl" "url" $oidc.publicUrl) -}}
 {{- $env = append $env (dict "name" "OIDC_ENABLED" "value" "true") -}}
 {{- $env = append $env (dict "name" "OIDC_ISSUER_URL" "value" $oidc.issuerUrl) -}}
 {{- $env = append $env (dict "name" "OIDC_CLIENT_ID" "value" $oidc.clientId) -}}
@@ -272,8 +275,14 @@
 {{- $env = append $env (dict "name" "MANIFEST_MAX_BYTES" "value" (printf "%d" (int64 $v.manifests.maxBytes))) -}}
 {{- $env = append $env (dict "name" "MANIFEST_MAX_ENTRIES" "value" (printf "%d" (int64 $v.manifests.maxEntries))) -}}
 {{- $env = append $env (dict "name" "MANIFEST_CACHE_ENTRIES" "value" (printf "%d" (int64 $v.manifests.cacheEntries))) -}}
-{{- if $v.manifests.publishTokenSecret.name -}}
+{{- if ($v.manifests.publishTokenSecret | default dict).name -}}
 {{- $env = append $env (dict "name" "REGISTRY_PUBLISH_TOKEN" "valueFrom" (dict "secretKeyRef" $v.manifests.publishTokenSecret)) -}}
+{{- end -}}
+{{- with $v.manifests.checkTokenSecret -}}
+{{- if or .name .key -}}
+{{- if not (and .name .key) -}}{{- fail "manifests.checkTokenSecret requires both name and key" -}}{{- end -}}
+{{- $env = append $env (dict "name" "REGISTRY_CHECK_TOKEN" "valueFrom" (dict "secretKeyRef" .)) -}}
+{{- end -}}
 {{- end -}}
 {{- $env = append $env (dict "name" "MCP_ENABLED" "value" (toString $v.mcp.enabled)) -}}
 {{- if $v.mcp.enabled -}}
@@ -307,6 +316,30 @@
 {{- end -}}
 {{- end -}}
 {{- $env = concat $env $p.extraEnv -}}
+{{- /* Include legacy extraEnv and Spring's platform.registry aliases in the same check. */ -}}
+{{- $tokens := dict -}}
+{{- range $env -}}
+{{- /* NUL cannot be passed to a process. YAML may rewrite C1 or drop the whole list. */ -}}
+{{- if regexMatch "[\\x00\\x7f-\\x9f]" (toString .) -}}
+{{- fail (printf "Unsupported control character in platform environment variable %s" .name) -}}
+{{- end -}}
+{{- $name := .name | upper | replace "_" "" | trimPrefix "PLATFORM" -}}
+{{- if has $name (list "REGISTRYCHECKTOKEN" "REGISTRYPUBLISHTOKEN" "EYESSCANRUNNERTOKEN" "EYESSCANEVENTTOKEN") -}}
+{{- if hasKey $tokens $name -}}{{- fail (printf "duplicate manifest token variable %s" .name) -}}{{- end -}}
+{{- $ref := (.valueFrom | default dict).secretKeyRef | default dict -}}
+{{- if not (and $ref.name $ref.key) -}}{{- fail (printf "%s requires a Secret name and key" .name) -}}{{- end -}}
+{{- if and (eq $name "REGISTRYCHECKTOKEN") $ref.optional -}}{{- fail "REGISTRY_CHECK_TOKEN cannot use an optional Secret key" -}}{{- end -}}
+{{- $_ := set $tokens $name (printf "%s/%s" $ref.name $ref.key) -}}
+{{- end -}}
+{{- end -}}
+{{- with $v.scanner -}}
+{{- if or .enabled .autoGenerateToken -}}{{- $_ := set $tokens "scanner" (printf "%s/runner-token" (include "eyes.runnerSecret" $)) -}}{{- end -}}
+{{- end -}}
+{{- with $tokens.REGISTRYCHECKTOKEN -}}
+{{- if has . (values (omit $tokens "REGISTRYCHECKTOKEN")) -}}
+{{- fail "manifests.checkTokenSecret must use a different Secret key from manifests.publishTokenSecret, runner and event tokens" -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -351,7 +384,7 @@ spec:
       {{- with $v.image.pullSecrets }}
       imagePullSecrets:
         {{- range . }}
-        - name: {{ . }}
+        - name: {{ . | quote }}
         {{- end }}
       {{- end }}
       securityContext:
@@ -428,7 +461,7 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
-            {{- toYaml $env | nindent 12 }}
+            {{- toYaml $env | required "Cannot serialize the platform environment" | nindent 12 }}
           # Migrations run before the platform answers: Flyway holds a lock, so replicas starting together wait in turn.
           startupProbe:
             httpGet:
@@ -503,7 +536,7 @@ spec:
         {{- if $trust }}
         - name: ca
           configMap:
-            name: {{ $v.trust.configMap | default (printf "%s-trust" $fullname) }}
+            name: {{ $v.trust.configMap | default (printf "%s-trust" $fullname) | quote }}
         {{- if not $p.nativeImage }}
         - name: truststore
           emptyDir:

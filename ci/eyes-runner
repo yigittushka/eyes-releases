@@ -4,6 +4,7 @@ import argparse
 import base64
 import concurrent.futures as futures
 import contextlib
+from dataclasses import dataclass
 import errno
 import fcntl
 import shutil
@@ -18,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import random
 import re
+import resource
 import secrets
 import shlex
 import signal
@@ -30,8 +32,11 @@ import time
 from urllib import error, parse, request
 import uuid
 import zipfile
+import zlib
 
 MIB = 1024 * 1024
+CHUNK = 64 * 1024
+FREE_SLOT_RECHECK_SECONDS = 5
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 REPO = re.compile(r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*")
 ACCEPT = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
@@ -62,6 +67,12 @@ class Failure(Exception):
     pass
 
 
+def limit_exceeded(what):
+    # INVALID stops retries on existing Eyes platforms. Never log names or values from the archive.
+    print("Eyes scan limit exceeded:", what, file=sys.stderr)
+    raise Failure("INVALID")
+
+
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -90,16 +101,72 @@ def open_url(url, auth="", body=None, accept="application/json", timeout=40):
 
 
 def copy_checked(src, dst, size_limit, digest=None):
-    h = hashlib.sha256()
+    h = hashlib.sha256() if digest else None
     size = 0
-    while chunk := src.read(MIB):
+    while chunk := src.read(CHUNK):
         size += len(chunk)
         if size > size_limit:
             raise Failure("INVALID")
-        h.update(chunk)
+        if h is not None:
+            h.update(chunk)
         dst.write(chunk)
     if digest and "sha256:" + h.hexdigest() != digest:
         raise Failure("INVALID")
+
+
+@dataclass
+class ScanStats:
+    layers_total: int = 0
+    layers_read: int = 0
+    wire_bytes: int = 0
+    expanded_bytes: int = 0
+    selected_bytes: int = 0
+    files: int = 0
+    layers_time: float = 0
+    network_time: float = 0
+
+    def summary(self, prepare_time, reader_time, manifest_bytes):
+        # Only numeric counters cross the child boundary. Never log image paths or registry credentials.
+        return (f"layers={self.layers_read}/{self.layers_total} wire_bytes={self.wire_bytes} "
+                f"expanded_bytes={self.expanded_bytes} selected_bytes={self.selected_bytes} files={self.files} "
+                f"metadata_ms={round(1000 * (prepare_time - self.layers_time))} "
+                f"layer_io_ms={round(1000 * self.network_time)} "
+                f"unpack_ms={round(1000 * (self.layers_time - self.network_time))} "
+                f"reader_ms={round(1000 * reader_time)} manifest_bytes={manifest_bytes}")
+
+
+class LayerBody:
+    """A non-seekable HTTP body. Hash the wire representation, including gzip trailers and tar padding."""
+    def __init__(self, response, size, stats):
+        self.response, self.remaining = response, size
+        self.stats = stats
+        self.sha = hashlib.sha256()
+        # Replay the small sniffed prefix through the same counters, even on fragmented responses.
+        self.prefix = b"".join(response.read(1) for _ in range(4))
+
+    def read(self, size):
+        if size < 0:
+            raise Failure("INVALID")
+        size = min(size, CHUNK, self.remaining + 1)
+        data, self.prefix = self.prefix[:size], self.prefix[size:]
+        if len(data) < size:
+            # A transport may return short reads. Gzip headers require an exact read up to EOF.
+            start = time.monotonic()
+            data += self.response.read(size - len(data))
+            if len(data) < size:
+                buffer = bytearray(data)
+                while len(buffer) < size:
+                    part = self.response.read(size - len(buffer))
+                    if not part:
+                        break
+                    buffer.extend(part)
+                data = bytes(buffer)
+            self.stats.network_time += time.monotonic() - start
+        self.remaining -= len(data)
+        if self.remaining < 0 or (size and not data and self.remaining):
+            raise Failure("INVALID")
+        self.sha.update(data)
+        return data
 
 
 class LimitedReader:
@@ -107,50 +174,125 @@ class LimitedReader:
         self.stream, self.remaining = stream, budget
 
     def read(self, size):
-        data = self.stream.read(min(size, self.remaining + 1))
+        data = self.stream.read(min(size, CHUNK, self.remaining + 1))
         self.remaining -= len(data)
         if self.remaining < 0:
-            raise Failure("INVALID")
+            limit_exceeded("expanded layer")
         return data
 
 
-def read_layer(blob, target, output, cap):
-    """Read only the configured regular file. Never extract archive paths or execute image code."""
-    with blob.open("rb") as src:
-        magic = src.read(4)
-        src.seek(0)
-        if magic == b"\x28\xb5\x2f\xfd":
+class LayerInfo(tarfile.TarInfo):
+    """Bound extension records before tarfile reads an entire PAX/long-name payload into memory."""
+    @classmethod
+    def fromtarfile(cls, archive):
+        try:
+            return super().fromtarfile(archive)
+        except tarfile.EOFHeaderError:
+            raise  # normal zero block
+        except tarfile.HeaderError:
+            # Otherwise tarfile can silently treat a corrupt header after the first file as EOF.
+            raise Failure("INVALID") from None
+
+    def _proc_member(self, archive):
+        # Recent Python releases no longer call frombuf/fromtarfile on nested headers.
+        # Every record still passes here before the parser reads its payload.
+        if self.size < 0 or (self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
+                                           tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK) and self.size > CHUNK):
+            raise Failure("INVALID")
+        if self.type == tarfile.GNUTYPE_SPARSE:
             raise Failure("UNSUPPORTED")
-        stream = gzip.GzipFile(fileobj=src) if magic[:2] == b"\x1f\x8b" else src
-        wanted = PurePosixPath(target)
-        if not wanted.parts or wanted.is_absolute() or ".." in wanted.parts:
-            raise Failure("SOURCE")
-        hidden = set()
-        for part in (wanted, *wanted.parents):
-            if part.name:
-                hidden.add(part.parent / (".wh." + part.name))
-                hidden.add(part.parent / ".wh..wh..opq")
-        found = masked = False
-        with tarfile.open(fileobj=LimitedReader(stream, cap * 4), mode="r|") as archive:
-            for index, item in enumerate(archive):
-                if index > 100000:
+        # Extended records recursively read the next header before returning the current member.
+        depth = getattr(archive, "extension_depth", 0)
+        if depth > 8 or len(archive.pax_headers) > 256:
+            raise Failure("INVALID")
+        archive.extension_depth = depth + 1
+        try:
+            return super()._proc_member(archive)
+        finally:
+            archive.extension_depth = depth
+
+    def _proc_gnusparse_10(self, *args):
+        # The GNU 1.0 map is outside PAX, with an unbounded number of extents.
+        raise Failure("UNSUPPORTED")
+
+
+def members(archive):
+    for _ in range(100000):
+        item = archive.next()
+        if item is None:
+            return
+        archive.members.clear()  # Python 3.11/3.12 cache even in pipe mode.
+        if len(item.name) > 4096 or not 0 <= item.size <= archive.expanded_limit or item.issparse():
+            raise Failure("INVALID")
+        path = PurePosixPath(item.name)
+        if path.is_absolute() or ".." in path.parts or len(path.parts) > 128:
+            raise Failure("INVALID")
+        yield item, path
+    raise Failure("INVALID")
+
+
+@contextlib.contextmanager
+def layer_archive(base, auth, layer, cap, stats):
+    sha = layer.get("digest", "") if isinstance(layer, dict) else ""
+    size = layer.get("size") if isinstance(layer, dict) else None
+    if (not isinstance(sha, str) or not DIGEST.fullmatch(sha) or type(size) is not int
+            or not 0 < size <= cap or "urls" in layer):
+        raise Failure("INVALID")
+    start = time.monotonic()
+    with contextlib.ExitStack() as stack:
+        response = stack.enter_context(open_url(base + "/blobs/" + sha, auth, accept="application/octet-stream"))
+        body = LayerBody(response, size, stats)
+        stats.network_time += time.monotonic() - start
+        if body.prefix == b"\x28\xb5\x2f\xfd":
+            raise Failure("UNSUPPORTED")
+        stream = body
+        if body.prefix.startswith(b"\x1f\x8b"):
+            stream = stack.enter_context(gzip.GzipFile(fileobj=body, mode="rb"))
+        # Bound decompression separately from wire bytes and the selected files in the private workspace.
+        expanded = LimitedReader(stream, cap * 4)
+        with tarfile.open(fileobj=expanded, mode="r|", bufsize=CHUNK, tarinfo=LayerInfo) as archive:
+            archive.expanded_limit = cap * 4
+            yield archive
+            # Iteration stops at the first zero block. Consume through gzip CRC and HTTP EOF before
+            # letting the caller use any staged files. Reject hidden data after the tar end marker.
+            while chunk := archive.fileobj.read(CHUNK):
+                if chunk.strip(b"\0"):
                     raise Failure("INVALID")
-                path = PurePosixPath(item.name)
-                if path.is_absolute() or ".." in path.parts:
-                    raise Failure("INVALID")
-                if path in hidden:
-                    masked = True
-                if path in wanted.parents and not item.isdir():
-                    raise Failure("UNSUPPORTED")
-                if path == wanted:
-                    if found or not item.isreg() or item.issparse() or not 0 < item.size <= cap:
-                        raise Failure("INVALID")
-                    with archive.extractfile(item) as jar, output.open("xb") as dst:
-                        copy_checked(jar, dst, cap)
-                    found = True
-        if masked and not found:
-            raise Failure("MISSING")
-        return found
+        if body.remaining or body.read(1) or "sha256:" + body.sha.hexdigest() != sha:
+            raise Failure("INVALID")
+    stats.layers_time += time.monotonic() - start
+    stats.layers_read += 1
+    stats.wire_bytes += size
+    stats.expanded_bytes += cap * 4 - expanded.remaining
+
+
+def read_layer(archive, target, output, cap):
+    """Read only the configured regular file. Never extract archive paths or execute image code."""
+    wanted = PurePosixPath(target)
+    if not wanted.parts or wanted.is_absolute() or ".." in wanted.parts:
+        raise Failure("SOURCE")
+    hidden = set()
+    for part in (wanted, *wanted.parents):
+        if part.name:
+            hidden.add(part.parent / (".wh." + part.name))
+            hidden.add(part.parent / ".wh..wh..opq")
+    found = masked = False
+    for item, path in members(archive):
+        if path in hidden:
+            masked = True
+        if path in wanted.parents and not item.isdir():
+            raise Failure("UNSUPPORTED")
+        if path == wanted:
+            if found or not item.isreg() or item.size == 0:
+                raise Failure("INVALID")
+            if item.size > cap:
+                limit_exceeded("selected JAR")
+            with archive.extractfile(item) as jar, output.open("xb") as dst:
+                copy_checked(jar, dst, cap)
+            found = True
+    if masked and not found:
+        raise Failure("MISSING")
+    return found
 
 
 def image_reference(job):
@@ -361,8 +503,15 @@ class Tree:
 
     def __init__(self, roots, dest, budget):
         self.roots, self.dest, self.budget = roots, dest, budget
-        self.seen, self.leaves, self.hidden, self.opaque = set(), set(), set(), set()
-        self.files = 0
+        self.seen, self.hidden, self.opaque = set(), set(), set()
+        self.path_budget = 16 * MIB
+
+    def remember(self, paths, path):
+        # Whiteouts also survive across layers. Bound both short and deeply nested names.
+        self.path_budget -= 64 + len(os.fsencode(path)) + 16 * len(path.parts)
+        if self.path_budget < 0:
+            limit_exceeded("classpath metadata")
+        paths.add(path)
 
     def wanted(self, path):
         for kind, root in self.roots:
@@ -376,52 +525,36 @@ class Tree:
 
     def masked(self, path):
         return (any(p in self.hidden for p in (path, *path.parents)) or any(p in self.opaque for p in path.parents)
-                or any(p in self.leaves for p in path.parents))
+                or any(p in self.seen for p in path.parents))
 
-    def read(self, blob, cap):
+    def read(self, archive):
         hidden, opaque = set(), set()
-        with blob.open("rb") as src:
-            magic = src.read(4)
-            src.seek(0)
-            if magic == b"\x28\xb5\x2f\xfd":
+        for item, path in members(archive):
+            if path.name == ".wh..wh..opq":
+                self.remember(opaque, path.parent)
+                continue
+            if path.name.startswith(".wh."):
+                self.remember(hidden, path.parent / path.name[4:])
+                continue
+            if not path.parts or path in self.seen or self.masked(path):
+                continue
+            if item.isdir():
+                continue
+            if self.spans_root(path):
+                # A link in place of a classpath directory points somewhere this reader does not follow.
                 raise Failure("UNSUPPORTED")
-            stream = gzip.GzipFile(fileobj=src) if magic[:2] == b"\x1f\x8b" else src
-            with tarfile.open(fileobj=LimitedReader(stream, cap * 4), mode="r|") as archive:
-                for index, item in enumerate(archive):
-                    if index > 100000:
-                        raise Failure("INVALID")
-                    path = PurePosixPath(item.name)
-                    if path.is_absolute() or ".." in path.parts:
-                        raise Failure("INVALID")
-                    if path.name == ".wh..wh..opq":
-                        opaque.add(path.parent)
-                        continue
-                    if path.name.startswith(".wh."):
-                        hidden.add(path.parent / path.name[4:])
-                        continue
-                    if not path.parts or path in self.seen or self.masked(path):
-                        continue
-                    if item.isdir():
-                        continue
-                    if self.spans_root(path):
-                        # A link in place of a classpath directory points somewhere this reader does not follow.
-                        raise Failure("UNSUPPORTED")
-                    if not self.wanted(path):
-                        continue
-                    self.seen.add(path)
-                    self.leaves.add(path)
-                    if not item.isreg():
-                        raise Failure("UNSUPPORTED")
-                    if item.issparse() or not 0 <= item.size <= self.budget:
-                        raise Failure("INVALID")
-                    self.files += 1
-                    if self.files > 200000:
-                        raise Failure("INVALID")
-                    target = self.dest.joinpath(*path.parts)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.extractfile(item) as data, target.open("xb") as out:
-                        copy_checked(data, out, max(item.size, 1))
-                    self.budget -= item.size
+            if not self.wanted(path):
+                continue
+            self.remember(self.seen, path)
+            if not item.isreg():
+                raise Failure("UNSUPPORTED")
+            if item.size > self.budget:
+                limit_exceeded("selected classpath across layers")
+            target = self.dest.joinpath(*path.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(item) as data, target.open("xb") as out:
+                copy_checked(data, out, max(item.size, 1))
+            self.budget -= item.size
         self.hidden |= hidden
         self.opaque |= opaque
 
@@ -478,17 +611,6 @@ def label(labels, names, kind):
     return None
 
 
-def download(base, auth, layer, blob, cap):
-    sha = layer.get("digest", "") if isinstance(layer, dict) else ""
-    size = layer.get("size") if isinstance(layer, dict) else None
-    if not DIGEST.fullmatch(sha) or type(size) is not int or not 0 < size <= cap or "urls" in layer:
-        raise Failure("INVALID")
-    with open_url(base + "/blobs/" + sha, auth, accept="application/octet-stream") as response, blob.open("xb") as dst:
-        copy_checked(response, dst, cap, sha)
-    if blob.stat().st_size != size:
-        raise Failure("INVALID")
-
-
 def pull_token(registry, repo, auth, challenge):
     """One same-origin registry v2 token exchange. Never copy scope or redirects from the challenge."""
     try:
@@ -537,12 +659,15 @@ def registry_manifest(base, repo, digest, auth, docker_auth):
         return buffer.getvalue(), auth
 
 
-def artifact(job, config, work):
+def artifact(job, config, work, stats=None):
     """What the reader needs from the image: a jar, or directories of classes with library jars, plus the image
     labels. The layout is taken from the operator's settings, else from how the image starts Java."""
+    stats = stats or ScanStats()
     digest, registry, repo, tag = image_reference(job)
     src = source_for_image(config, registry, repo)
-    cap = int(config.get("maxMiB", 512)) * MIB
+    max_mib = config.get("maxMiB", 512)
+    cap = max_mib * MIB
+    selected = min(max_mib, config.get("maxArtifactMiB", max_mib)) * MIB
     out = work / "app.jar"
     result = {"jar": None, "classes": [], "libraries": [], "labels": {}, "tag": tag, "digest": digest}
     # Optional operator-maintained Artifactory layout. Fail closed on an inconsistent binding.
@@ -555,7 +680,8 @@ def artifact(job, config, work):
                 or not DIGEST.fullmatch(record.get("jarDigest", ""))):
             raise Failure("INVALID")
         with open_url(base + "/app.jar", auth) as response, out.open("xb") as dst:
-            copy_checked(response, dst, cap, record["jarDigest"])
+            copy_checked(response, dst, selected, record["jarDigest"])
+        stats.selected_bytes, stats.files = out.stat().st_size, 1
         return {**result, "jar": out}
     manifest = base = auth = None
     for origin_url, auth in registry_bases(src, tag):
@@ -602,20 +728,20 @@ def artifact(job, config, work):
     else:
         target = "app/service.jar"
 
-    blob = work / "layer"
+    stats.layers_total = len(doc["layers"])
     if target is not None:
         for layer in reversed(doc["layers"]):
-            download(base, auth, layer, blob, cap)
-            found = read_layer(blob, target, out, cap)
-            blob.unlink()
+            with layer_archive(base, auth, layer, cap, stats) as archive:
+                found = read_layer(archive, target, out, selected)
             if found:
+                stats.selected_bytes, stats.files = out.stat().st_size, 1
                 return {**result, "jar": out}
         raise Failure("MISSING")
-    tree = Tree(roots, work / "image", cap)
+    tree = Tree(roots, work / "image", selected)
     for layer in reversed(doc["layers"]):
-        download(base, auth, layer, blob, cap)
-        tree.read(blob, cap)
-        blob.unlink()
+        with layer_archive(base, auth, layer, cap, stats) as archive:
+            tree.read(archive)
+    stats.selected_bytes, stats.files = selected - tree.budget, len(tree.seen)
     directories, libraries = tree.inputs()
     if any(p.is_file() for directory in directories for p in directory.rglob("*.class")):
         return {**result, "classes": directories, "libraries": libraries}
@@ -636,8 +762,12 @@ def jar_version(path):
             text = archive.read(info).decode("utf-8", "replace")
     except (KeyError, OSError, zipfile.BadZipFile):
         return None
-    for line in text.splitlines():
-        if line.startswith("Implementation-Version:"):
+    # Match JarFile.getManifest().getMainAttributes() in the JVM reader. Per-entry
+    # versions can describe dependencies and must not suppress the image fallback.
+    for line in re.sub(r"(?:\r\n|\r|\n) ", "", text).splitlines():
+        if not line:
+            break
+        if line.lower().startswith("implementation-version:"):
             return line.partition(":")[2].strip() or None
     return None
 
@@ -665,34 +795,70 @@ def reader_arguments(job, found, result):
     return args
 
 
+@contextlib.contextmanager
+def input_memory_limit(enabled):
+    """Only the isolated Python task parses untrusted OCI/ZIP metadata. Restore before native JVM launch."""
+    if not enabled:
+        yield
+        return
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    # Charge new allocations only. A loader or architecture translator can already reserve
+    # a large virtual address range without committing the corresponding physical memory.
+    pages = int(Path("/proc/self/statm").read_text().split()[0])
+    limit = pages * os.sysconf("SC_PAGE_SIZE") + 256 * MIB
+    if soft != resource.RLIM_INFINITY:
+        limit = min(soft, limit)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+
+
 def scan(job, config, work, lock=None):
-    found = artifact(job, config, work)
+    stats = ScanStats()
+    started = time.monotonic()
     reader = Path(config.get("reader", str(Path(__file__).resolve().with_name("eyes-reader-jvm")))).resolve()
     result = work / "manifest.json"
+    with input_memory_limit(config.get("requireTmpfs")):
+        found = artifact(job, config, work, stats)
+        prepared = time.monotonic()
+        args = reader_arguments(job, found, result)
+    # Native Image does not process the JVM launcher's JAVA_OPTS.
+    if config.get("nativeReader"):
+        args.insert(0, "-Xmx384m")
     env = {k: os.environ[k] for k in ("PATH", "JAVA_HOME") if k in os.environ}
     env.update(HOME=str(work), TMPDIR=str(work), JAVA_OPTS=config.get("javaOpts", "-Xmx384m -XX:ActiveProcessorCount=2"))
-    subprocess.run([str(reader), *reader_arguments(job, found, result)],
+    subprocess.run([str(reader), *args],
                    env=env, cwd=work, check=True, pass_fds=() if lock is None else (lock,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
     if result.stat().st_size > 4 * MIB or json.loads(result.read_bytes())["service"]["name"] != job["service"]:
         raise Failure("INVALID")
+    return stats.summary(prepared - started, time.monotonic() - prepared, result.stat().st_size)
 
 
 def scan_child():
     payload = json.load(sys.stdin)
     try:
-        scan(payload["job"], payload["config"], Path.cwd(), payload.get("lock"))
+        return "OK " + scan(payload["job"], payload["config"], Path.cwd(), payload.get("lock"))
     except Failure as err:
         return str(err)
     except error.HTTPError as err:
         return {401:"DENIED", 403:"DENIED", 404:"MISSING", 429:"RATE_LIMIT"}.get(err.code, "NETWORK")
-    except (ValueError, KeyError, TypeError, tarfile.TarError, gzip.BadGzipFile, EOFError):
+    except (ValueError, KeyError, TypeError, tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError):
         return "INVALID"
     except (FileNotFoundError, PermissionError, subprocess.CalledProcessError):
         return "SCANNER"
-    except (OSError, error.URLError):
+    except MemoryError:
+        print("Eyes scan limit exceeded: input parser memory", file=sys.stderr)
+        return "INVALID"
+    except OSError as err:
+        if err.errno in (errno.ENOSPC, errno.EDQUOT, errno.ENOMEM):
+            print("Eyes scan limit exceeded: workspace or memory", file=sys.stderr)
+            return "INVALID"
         return "NETWORK"
-    return "OK"
+    except http.client.HTTPException:
+        return "NETWORK"
 
 
 MARKER = ".eyes-runner-v1"
@@ -770,12 +936,31 @@ def recover_workspaces(root, strict=False):
     return 1 if strict and errors else 0
 
 
-def default_work_dir():
+def require_tmpfs(path):
+    """Verify the actual filesystem, including custom workDir, before writing or claiming a job."""
+    try:
+        dev = path.stat().st_dev
+        device = f"{os.major(dev)}:{os.minor(dev)}"
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as mounts:
+            for line in mounts:
+                mount, _, fs = line.partition(" - ")
+                if mount.split()[2] == device and fs.startswith("tmpfs "):
+                    return
+    except (OSError, IndexError):
+        pass
+    raise ConfigurationError("Scanner requires a Linux tmpfs workspace. Mount /tmp with emptyDir.medium: Memory or --tmpfs.")
+
+
+def default_work_dir(memory=False):
     # Keep recovery within a private directory even if TMPDIR is shared.
     if state := os.getenv("STATE_DIRECTORY"):
         path = Path(state)
     else:
-        path = Path(tempfile.gettempdir()) / f"eyes-runner-{os.geteuid()}"
+        # tempfile.gettempdir() probes writable locations and can silently fall back to disk.
+        base = Path(os.environ.get("TMPDIR") or "/tmp") if memory else Path(tempfile.gettempdir())
+        if memory:
+            require_tmpfs(base)
+        path = base / f"eyes-runner-{os.geteuid()}"
         path.mkdir(mode=0o700, exist_ok=True)
     private_dir(path)
     return str(path)
@@ -951,6 +1136,16 @@ def load_settings():
         except (OSError, ValueError):
             raise ConfigurationError("check the sources JSON file and EYES_SOURCE_CREDENTIALS") from None
         validate_sources(config)
+    if "EYES_MAX_ARTIFACT_MIB" in os.environ:
+        value = os.environ["EYES_MAX_ARTIFACT_MIB"]
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", value):
+            raise ConfigurationError("EYES_MAX_ARTIFACT_MIB must be a positive integer up to 9999")
+        config["maxArtifactMiB"] = int(value)
+    memory = os.getenv("EYES_REQUIRE_TMPFS", "0")
+    if memory not in ("0", "1"):
+        raise ConfigurationError("EYES_REQUIRE_TMPFS must be 0 or 1")
+    config["requireTmpfs"] = memory == "1"
+    config["nativeReader"] = os.getenv("EYES_NATIVE_READER") == "1" and "reader" not in config
     try:
         reader = Path(config.get("reader", Path(__file__).resolve().with_name("eyes-reader-jvm")))
         if not reader.is_absolute() or not reader.is_file() or not os.access(reader, os.X_OK):
@@ -959,8 +1154,10 @@ def load_settings():
     except (OSError, ValueError, TypeError):
         raise ConfigurationError("install executable eyes-reader-jvm beside eyes-runner or set an absolute reader path") from None
     try:
-        root = config.get("workDir") or default_work_dir()
+        root = config.get("workDir") or default_work_dir(config["requireTmpfs"])
         private_dir(Path(root))
+        if config["requireTmpfs"]:
+            require_tmpfs(Path(root))
         with workspace(root):
             pass
         config["workDir"] = root
@@ -990,7 +1187,8 @@ class Runner:
 
     def process(self, job):
         lease = job["lease"]
-        deadline = time.monotonic() + int(job["timeoutSeconds"])
+        started = time.monotonic()
+        deadline = started + int(job["timeoutSeconds"])
         try:
             config = task_config(job, self.config)
         except Failure as err:
@@ -1005,12 +1203,12 @@ class Runner:
                                     env={k: os.environ[k] for k in ("PATH", "JAVA_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR")
                                          if k in os.environ})
             payload = json.dumps({"job":job, "config":config, "lock":lock}).encode()
-            result = "TIMEOUT"
+            result, stats = "TIMEOUT", ""
             try:
                 while (remaining := deadline-time.monotonic()) > 0:
                     try:
                         answer, _ = proc.communicate(payload, timeout=min(15, remaining))
-                        result = answer.decode().strip() if proc.returncode == 0 else "SCANNER"
+                        result, _, stats = (answer.decode().strip() if proc.returncode == 0 else "SCANNER").partition(" ")
                         break
                     except subprocess.TimeoutExpired:
                         payload = None
@@ -1023,6 +1221,7 @@ class Runner:
                     except ProcessLookupError:
                         pass
                     proc.wait()
+            publishing = time.monotonic()
             if result != "OK":
                 self.post("fail", lease=lease, reason=result)
             else:
@@ -1033,8 +1232,12 @@ class Runner:
                         raise
                     self.post("fail", lease=lease, reason="INVALID")
                     result = "INVALID"
-            print(job["service"], job["imageDigest"][:19], result, flush=True)
-            return result == "OK"
+            published = time.monotonic()
+        finished = time.monotonic()
+        print(job["service"], job["imageDigest"][:19], result, stats,
+              f"report_ms={round(1000 * (published - publishing))} cleanup_ms={round(1000 * (finished - published))} "
+              f"total_ms={round(1000 * (finished - started))}", flush=True)
+        return result == "OK"
 
     def drain(self, pool):
         active = set()
@@ -1056,7 +1259,10 @@ class Runner:
                     if not self.vm:
                         self.post("drained", **self.identity)
                     return success
-            done, active = futures.wait(active, return_when=futures.FIRST_COMPLETED)
+            # An empty claim is a snapshot. A late task can use a free slot without
+            # waiting for another image's entire download and scan deadline.
+            timeout = FREE_SLOT_RECHECK_SECONDS if len(active) < self.parallel else None
+            done, active = futures.wait(active, timeout=timeout, return_when=futures.FIRST_COMPLETED)
             for task in done:
                 try:
                     if not task.result():
@@ -1107,6 +1313,9 @@ def cleanup_only(root):
 
 
 def main():
+    # The queue worker authenticates with its runner credential only.
+    os.environ.pop("EYES_CHECK_TOKEN", None)
+    os.environ.pop("EYES_TOKEN", None)
     if sys.argv[1:] == ["_task"]:
         print(scan_child())
         return 0
@@ -1129,7 +1338,8 @@ def main():
     parser.add_argument("mode", choices=["listen", "drain", "doctor"], help="doctor checks local settings without taking tasks")
     parser.add_argument("--dispatch-id")
     parser.add_argument("--once", action="store_true", help="listen only: process real available tasks then exit")
-    parser.add_argument("--parallel", type=int, choices=[1,2,4], default=4, help="local ceiling; Eyes defaults to 2")
+    parser.add_argument("--parallel", type=int, choices=[1,2,4], default=1 if os.getenv("EYES_REQUIRE_TMPFS") == "1" else 4,
+                        help="local ceiling; Eyes defaults to 2")
     args = parser.parse_args()
     if args.mode == "drain" and not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", args.dispatch_id or ""):
         parser.error("drain requires --dispatch-id UUID from Eyes")
@@ -1142,6 +1352,9 @@ def main():
         print("Eyes configuration error:", err, file=sys.stderr)
         return 78
     if args.mode == "doctor":
+        if runner.config["requireTmpfs"]:
+            print("Streaming OCI layers. Workspace verified: tmpfs. Artifact limit (MiB):",
+                  min(runner.config.get("maxMiB", 512), runner.config.get("maxArtifactMiB", 512)))
         print("Local settings OK. Network, token validity and registry access were not tested. No jobs claimed.")
         return 0
     return runner.run()

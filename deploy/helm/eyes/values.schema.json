@@ -59,7 +59,8 @@
         "credentialsRevision": { "type": "string", "minLength": 1 },
         "caConfigMap": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
         "parallel": { "type": "integer", "enum": [1, 2, 4] },
-        "scratchSize": { "type": "string", "minLength": 1 },
+        "maxArtifactMiB": { "type": "integer", "minimum": 1, "maximum": 512 },
+        "scratchSize": { "type": "string", "pattern": "^[1-9][0-9]{0,5}(Mi|Gi)$" },
         "resources": { "$ref": "#/definitions/resources" },
         "egress": { "type": "array", "items": { "type": "object" } }
       },
@@ -69,7 +70,7 @@
       }],
       "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
       "then": {
-        "required": ["platformUrl", "image", "architecture", "existingSecret", "credentialsRevision", "parallel", "scratchSize", "resources", "egress"],
+        "required": ["platformUrl", "image", "architecture", "existingSecret", "credentialsRevision", "parallel", "maxArtifactMiB", "scratchSize", "resources", "egress"],
         "properties": { "platformUrl": { "minLength": 1 } }
       }
     },
@@ -195,7 +196,14 @@
         "passwordSecret": { "$ref": "#/definitions/secretRef" },
         "caSecret": { "$ref": "#/definitions/secretRef" },
         "label": { "type": "string" },
-        "profiles": { "$ref": "#/definitions/pairs" },
+        "profiles": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[^=,;\\s\u0000-\u001f\u007f-\u009f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$" },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[^=,;\\s\u0000-\u001f\u007f-\u009f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+(,[^=,;\\s\u0000-\u001f\u007f-\u009f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+)*$"
+          }
+        },
         "requirePodRevision": { "type": "boolean" },
         "teamsApplication": { "type": "string", "minLength": 1 },
         "teamsFile": { "type": "string", "minLength": 1 }
@@ -348,6 +356,7 @@
         "gatewayApi": { "type": "boolean" },
         "openShiftRoutes": { "type": "boolean" },
         "istioServiceEntries": { "type": "boolean" },
+        "istioRoutes": { "type": "boolean" },
         "argoCdApplications": { "type": "boolean" },
         "kedaScaledObjects": { "type": "boolean" },
         "strimziKafka": { "type": "boolean" },
@@ -526,7 +535,8 @@
         "maxBytes": { "type": "integer", "minimum": 1024 },
         "maxEntries": { "type": "integer", "minimum": 1 },
         "cacheEntries": { "type": "integer", "minimum": 0 },
-        "publishTokenSecret": { "$ref": "#/definitions/secretRef" }
+        "publishTokenSecret": { "$ref": "#/definitions/secretRef" },
+        "checkTokenSecret": { "$ref": "#/definitions/secretRef" }
       }
     },
     "mcp": {
@@ -582,11 +592,11 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "className": { "type": "string" },
+        "className": { "type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$" },
         "annotations": { "$ref": "#/definitions/stringMap" },
         "hosts": {
           "type": "array",
-          "items": { "type": "string", "pattern": "^(\\*\\.)?[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
+          "items": { "$ref": "#/definitions/ingressHost" }
         },
         "tls": {
           "type": "array",
@@ -596,7 +606,7 @@
             "required": ["secretName"],
             "properties": {
               "secretName": { "$ref": "#/definitions/name" },
-              "hosts": { "type": "array", "items": { "type": "string" } }
+              "hosts": { "type": "array", "items": { "$ref": "#/definitions/ingressHost" } }
             }
           }
         }
@@ -634,6 +644,11 @@
   },
   "definitions": {
     "jdbcCredentials": { "pattern": "[?&;]([Uu][Ss][Ee][Rr]([Nn][Aa][Mm][Ee])?|([Ss][Ss][Ll])?[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])=" },
+    "ingressHost": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^(\\*\\.)?[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$"
+    },
     "name": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$", "maxLength": 253 },
     "namespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
     "key": { "type": "string", "pattern": "^[-._a-zA-Z0-9]+$" },

@@ -1,18 +1,18 @@
 {
   "platform": {
     "image": {
-      "digest": "sha256:57086d2e1547a731690ed8c3fd34bf63cb377ac645df9479020bc6dba2f327ef"
+      "digest": "sha256:7dad27a87c427503b3c2c656dbac8d5b56f2265b5d0c783c8ba725cfa1698d44"
     },
     "nativeImage": true
   },
   "console": {
     "image": {
-      "digest": "sha256:6b7e693e588e70b93011f9e30e6d8712e67456b073cf322ee4351cf6a5df5e80"
+      "digest": "sha256:bfeb5d3885c00bed02fafd2af7cbfd7834605dc3bcba5873c67a8d2c8b1c9af4"
     }
   },
   "scanner": {
     "image": {
-      "digest": "sha256:b55217764e72c7ab9b9450e09e57ff3293d805fb5db151dcd10a7a8bf1041d20"
+      "digest": "sha256:032532ce11ec0464ac1c32e994a18eaee26997ea3087665ac35a9dabd0412e65"
     },
     "architecture": "amd64"
   }

@@ -15,7 +15,7 @@ metadata:
   {{- end }}
 spec:
   {{- with $v.ingress.className }}
-  ingressClassName: {{ . }}
+  ingressClassName: {{ . | quote }}
   {{- end }}
   {{- with $v.ingress.tls }}
   tls:

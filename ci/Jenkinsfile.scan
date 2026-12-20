@@ -36,6 +36,7 @@ pipeline {
           sh '''
             set +x
             set -eu
+            unset EYES_TOKEN EYES_CHECK_TOKEN
             # Локальный предел агента. Общий лимит задаётся в Eyes, по умолчанию 2.
             /opt/eyes/bin/eyes-runner drain --dispatch-id "$DISPATCH_ID" --parallel 4
           '''

@@ -8,15 +8,15 @@
 
 ## 0. Запуск через OCI-контейнер `eyes-scanner` (без установки бинарников на агент)
 
-Если образ `eyes-scanner:0.2.8` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
+Если образ `eyes-scanner:0.2.10` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
 
 ```bash
 # Публикация манифеста сервиса за стендом (автодетект .jar / .dll / go.mod / pyproject.toml):
 docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mode=1777 \
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
-  -e EYES_TOKEN="$EYES_TOKEN" \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.8 \
+  -e EYES_TOKEN \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.10 \
   publish --input /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
     --environment test1
@@ -25,8 +25,8 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
 docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mode=1777 \
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
-  -e EYES_TOKEN="$EYES_TOKEN" \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.8 \
+  -e EYES_TOKEN \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.10 \
   publish-build \
     --jar /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
@@ -89,7 +89,7 @@ withCredentials([string(credentialsId: 'eyes-publish-token', variable: 'EYES_TOK
 
 ## 3. GitLab CI
 
-Можно выполнять всё одним шагом на `deploy` или сканировать артефакт сборки заранее. В примере задание сборки сохраняет `build/libs/app.jar` в артефактах стадии `build`, `eyes-scan` читает его на стадии `test`, а `eyes-publish` получает готовый манифест. Укажите `EYES_PUBLISH=true` для защищённой ветки и передайте защищённую скрытую переменную `EYES_TOKEN` в окружение `eyes-publication`.
+Можно выполнять всё одним шагом на `deploy` или сканировать артефакт сборки заранее. В примере задание сборки сохраняет `build/libs/app.jar` в артефактах стадии `build`, `eyes-scan` читает его на стадии `test`, а `eyes-publish` получает готовый манифест. Укажите `EYES_PUBLISH=true` для защищённой ветки и передайте защищённую маскируемую переменную `EYES_TOKEN` только в окружение `eyes-publication`. Адрес `EYES_PLATFORM_URL` (например, `https://eyes.example/platform`) задайте защищённой переменной GitLab вне репозитория.
 
 ```yaml
 include:
@@ -98,7 +98,6 @@ include:
 variables:
   EYES_READER_ARGV_JSON: '["eyes-reader-jvm"]'
   EYES_SCAN_ARGS_JSON: '["--jar","build/libs/app.jar"]'
-  EYES_PLATFORM_URL: https://eyes.example
   EYES_ENVIRONMENT: test1
 
 eyes-scan:
@@ -113,7 +112,14 @@ eyes-publish:
 
 Команда `scan` связывает артефакты с запуском или коммитом сборки. Если CI не передаёт эти сведения автоматически, задайте одинаковые `EYES_RUN_ID` или `EYES_COMMIT` в обоих заданиях. Подготовленные артефакты можно публиковать на несколько стендов. При запуске одним шагом используйте рабочий каталог без артефактов `.eyes-reader` от предыдущей сборки.
 
-Для конвейеров, где нужна проверка совместимости, доступен шаблон `.eyes-reader-check`. Он выполняет `check` относительно целевого стенда и сохраняет `checked.json`. Публикация проверяет контрольную сумму, GitLab pipeline ID, коммит, адрес стенда и выбранную ветку настроек.
+### Проверка совместимости в доверенном CI
+
+Для сравнения с целевым стендом замените в примере `.eyes-reader-scan` на `.eyes-reader-check` и запускайте это задание вместе с публикацией только на защищённой ветке вне merge request. Шаблон сначала выполняет `scan` без токенов Eyes. Затем команда `check` отправляет манифест с `dryRun=true`. При успешной проверке задание сохраняет `manifest.json` и `checked.json`. Публикация сверяет контрольную сумму, GitLab pipeline ID, коммит, адрес стенда и выбранную ветку настроек.
+
+* Администратор задаёт на сервере `REGISTRY_CHECK_TOKEN` для проверки совместимости. Используйте отдельное случайное значение из 32–256 символов `A–Z`, `a–z`, `0–9`, `_` и `-`, без префиксов `eyes_pub_` и `eyes_scan_`. Этот ключ даёт доступ только к сравнению. Для публикации требуется собственный токен.
+* В GitLab сохраните то же значение в защищённой маскируемой переменной `EYES_CHECK_TOKEN` с областью действия **только** `eyes-check`. Отключите подстановку других переменных и отладочную трассировку. Не передавайте секреты в аргументах, артефактах, кэше, сборке или `scan`. Без `EYES_CHECK_TOKEN` запрос проверки идёт без авторизации. Подстановки `EYES_TOKEN` нет.
+* Разрешите выдачу ключа только доверенному заданию на изолированном раннере. Исключите недоверенные MR, форки и произвольные скрипты из репозитория. Защитите сам шаблон, путь `EYES_READER_JOB` (например, `/opt/eyes/readers/ci/eyes-reader-job.py`), `EYES_READER_ARGV_JSON` (например, `["/opt/eyes/readers/eyes-reader-jvm"]`), адрес платформы и настройки доверенных CA от подмены через репозиторий и параметры запуска. Используйте проверенные версии инструментов на раннере вне рабочего дерева. Не разрешайте недоверенным заданиям выбирать окружение `eyes-check`.
+* Передавайте ключ только по HTTPS. В CI роутер `eyes-scanner check` сверяет `--platform` с `EYES_PLATFORM_URL`. Для локальной проверки допускается HTTP на loopback. При запуске контейнера передайте имена `-e EYES_CHECK_TOKEN -e EYES_PLATFORM_URL`, оставив значения в окружении доверенного задания.
 
 `EYES_SETTINGS_LABEL` управляет выбором ветки для обоих этапов. Без переменной Eyes наследует ветку предыдущей публикации этого сервиса на стенде. Для первой публикации действует ветка по умолчанию из подключения Config Server. Значение `release/next` выбирает одноимённую ветку. Явно заданная пустая строка возвращает сервис на ветку подключения. В HTTP API `POST /api/platform/registry/manifests` этим вариантам соответствуют отсутствие параметра, `settingsLabel=release%2Fnext` и `settingsLabel=`.
 

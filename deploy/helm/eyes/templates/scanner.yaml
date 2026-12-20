@@ -7,6 +7,14 @@
 {{- printf "%s@%s" (list $registry $r.image.repository | compact | join "/") $r.image.digest -}}
 {{- end -}}
 
+{{- define "eyes.scanner.mib" -}}
+{{- $value := toString . -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,5}(Mi|Gi)$" $value) -}}
+{{- fail "Use whole Mi or Gi for scanner.scratchSize and scanner.resources.limits.memory" -}}
+{{- end -}}
+{{- mul (int64 (trimSuffix "Gi" (trimSuffix "Mi" $value))) (ternary 1024 1 (hasSuffix "Gi" $value)) -}}
+{{- end -}}
+
 {{- define "eyes.scanner.worker" -}}
 image: {{ include "eyes.scanner.image" .root | quote }}
 imagePullPolicy: {{ .root.Values.image.pullPolicy }}
@@ -15,6 +23,10 @@ securityContext:
 resources:
   {{- toYaml .scanner.resources | nindent 2 }}
 env:
+  - name: EYES_REQUIRE_TMPFS
+    value: "1"
+  - name: EYES_MAX_ARTIFACT_MIB
+    value: {{ .scanner.maxArtifactMiB | quote }}
   - name: EYES_PLATFORM_URL
     value: {{ .scanner.platformUrl | quote }}
   {{- if .scanner.registrySecret }}
@@ -53,6 +65,16 @@ volumeMounts:
 {{- end -}}
 {{- if ne (len (compact (list $r.registrySecret $r.sourcesSecret))) 1 -}}
 {{- fail "Choose exactly one of scanner.registrySecret or scanner.sourcesSecret" -}}
+{{- end -}}
+{{- $scratch := include "eyes.scanner.mib" $r.scratchSize | int64 -}}
+{{- $memory := include "eyes.scanner.mib" $r.resources.limits.memory | int64 -}}
+{{- $minScratch := mul $r.parallel (add $r.maxArtifactMiB 64) -}}
+{{- $minMemory := add $scratch (mul $r.parallel 768) -}}
+{{- if lt $scratch $minScratch -}}
+{{- fail (printf "Set scanner.scratchSize to at least %dMi for %d parallel tasks or lower scanner.maxArtifactMiB" $minScratch (int $r.parallel)) -}}
+{{- end -}}
+{{- if lt $memory $minMemory -}}
+{{- fail (printf "Set scanner.resources.limits.memory to at least %dMi to cover tmpfs and the scanner processes" $minMemory) -}}
 {{- end -}}
 {{- $fullname := include "eyes.fullname" . -}}
 {{- $name := printf "%s-scanner" $fullname -}}
@@ -109,7 +131,7 @@ spec:
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- range . }}
-        - name: {{ . }}
+        - name: {{ . | quote }}
         {{- end }}
       {{- end }}
       securityContext:
@@ -129,6 +151,7 @@ spec:
       volumes:
         - name: scratch
           emptyDir:
+            medium: Memory
             sizeLimit: {{ $r.scratchSize | quote }}
         - name: token
           secret:
@@ -180,7 +203,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dns.namespace }}
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dns.namespace | quote }}
           {{- with .Values.networkPolicy.dns.podLabels }}
           podSelector:
             matchLabels:

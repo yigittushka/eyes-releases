@@ -11,13 +11,26 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import BinaryIO
+from urllib.parse import urlsplit
+import zlib
+
+if os.name == "posix":
+    import fcntl
 
 LANGUAGES = ("jvm", "go", "dotnet", "python", "typescript")
+PROJECT_MARKERS = {
+    "go": ("go.mod",),
+    "python": ("pyproject.toml", "setup.py", "requirements.txt"),
+    "typescript": ("package.json",),
+}
 JVM_ONLY_COMMANDS = {"publish-build", "prune-snapshots"}
 COMMANDS = {"scan", "check", "publish", "publish-build", "prune-snapshots"}
 
@@ -42,8 +55,9 @@ USAGE = """eyes-scanner — единая точка входа для стати
 Переменные окружения:
   EYES_READERS_DIR   Каталог с бинарниками сканеров (по умолчанию — каталог рядом с eyes-scanner).
   EYES_CACHE_DIR     Каталог кэша для распаковки офлайн-бандла TypeScript (по умолчанию ~/.cache/eyes-scanner).
-  EYES_PLATFORM_URL  Адрес платформы Eyes.
-  EYES_TOKEN         Bearer-токен публикации (передаётся напрямую в выбранный сканер).
+  EYES_PLATFORM_URL  Адрес платформы Eyes. В доверенном CI закрепите его защищённой переменной.
+  EYES_CHECK_TOKEN   Отдельный Bearer-токен только для check (dryRun).
+  EYES_TOKEN         Bearer-токен публикации и управления снимками.
 """
 
 
@@ -67,16 +81,8 @@ def cache_dir() -> Path:
     return base / "eyes-scanner"
 
 
-def _file_sha256_prefix(path: Path, length: int = 12) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()[:length]
-
-
-def _safe_extract_tar(archive: Path, dest: Path) -> None:
-    with tarfile.open(archive, "r:gz") as tar:
+def _safe_extract_tar(archive: BinaryIO, dest: Path) -> None:
+    with tarfile.open(fileobj=archive, mode="r:gz") as tar:
         if sys.version_info >= (3, 12):
             tar.extractall(dest, filter="data")
             return
@@ -90,31 +96,58 @@ def _safe_extract_tar(archive: Path, dest: Path) -> None:
         tar.extractall(dest)
 
 
-def _ensure_typescript_extracted(bundle: Path) -> Path:
-    digest = _file_sha256_prefix(bundle)
-    target_root = cache_dir() / f"ts-{digest}"
-    launcher = target_root / "eyes-reader-typescript" / "eyes-reader-typescript"
-    if launcher.is_file() and os.access(launcher, os.X_OK):
-        return launcher
-    target_root.parent.mkdir(parents=True, exist_ok=True)
-    tmp_dir = Path(tempfile.mkdtemp(prefix=".ts-extract-", dir=target_root.parent))
+def _launcher_ready(path: Path) -> bool:
     try:
-        _safe_extract_tar(bundle, tmp_dir)
-        extracted_launcher = tmp_dir / "eyes-reader-typescript" / "eyes-reader-typescript"
-        if not extracted_launcher.is_file():
-            raise RouterError(f"В архиве {bundle.name} не найден eyes-reader-typescript/eyes-reader-typescript.")
-        os.chmod(extracted_launcher, 0o755)
-        try:
-            os.replace(tmp_dir, target_root)
-        except OSError:
-            if launcher.is_file():
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0 and os.access(path, os.X_OK)
+
+
+def _ensure_typescript_extracted(bundle: Path) -> Path:
+    # Use the same descriptor even if a package update replaces the archive on disk.
+    with bundle.open("rb") as archive:
+        h = hashlib.sha256()
+        for chunk in iter(lambda: archive.read(1 << 20), b""):
+            h.update(chunk)
+        target_root = cache_dir() / f"ts-{h.hexdigest()}"
+        launcher = target_root / "eyes-reader-typescript" / "eyes-reader-typescript"
+        if _launcher_ready(launcher):
+            return launcher
+        target_root.parent.mkdir(parents=True, exist_ok=True)
+        with target_root.with_suffix(".lock").open("ab") as lock:
+            if os.name == "posix":
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            if _launcher_ready(launcher):
                 return launcher
-            raise
-    except Exception:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise
-    return launcher
+            archive.seek(0)
+            _install_typescript(archive, target_root, launcher)
+            return launcher
+
+
+def _install_typescript(archive: BinaryIO, target_root: Path, launcher: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix=".ts-extract-", dir=target_root.parent) as work:
+        staged = Path(work) / "new"
+        staged.mkdir(mode=0o700)
+        _safe_extract_tar(archive, staged)
+        extracted_launcher = staged / launcher.relative_to(target_root)
+        if not extracted_launcher.is_file() or not extracted_launcher.stat().st_size:
+            raise RouterError("В архиве не найден eyes-reader-typescript/eyes-reader-typescript.")
+        os.chmod(extracted_launcher, 0o755)
+        # os.replace cannot overwrite a non-empty directory. Retire only this
+        # digest after a complete replacement has been staged under its lock.
+        previous = Path(work) / "previous"
+        if target_root.is_dir() and not target_root.is_symlink():
+            if _launcher_ready(launcher):
+                return
+            os.replace(target_root, previous)
+        try:
+            os.replace(staged, target_root)
+        except OSError:
+            if previous.exists() and not target_root.exists():
+                os.replace(previous, target_root)
+            if not _launcher_ready(launcher):
+                raise
 
 
 def resolve_reader_argv(lang: str, base_dir: Path, extract_ts: bool = True) -> list[str] | None:
@@ -157,7 +190,10 @@ def resolve_reader_argv(lang: str, base_dir: Path, extract_ts: bool = True) -> l
         if bundle.is_file():
             if not extract_ts:
                 return [str(bundle)]
-            return [str(_ensure_typescript_extracted(bundle))]
+            try:
+                return [str(_ensure_typescript_extracted(bundle))]
+            except (OSError, EOFError, tarfile.TarError, zlib.error):
+                raise RouterError("Не удалось распаковать сканер TypeScript. Проверьте архив и права на каталог кэша.") from None
         found = shutil.which("eyes-reader-typescript")
         return [found] if found else None
 
@@ -172,11 +208,12 @@ def detect_language_from_path(raw_path: str) -> str:
         return "jvm"
     if name.endswith((".dll", ".exe")):
         return "dotnet"
-    if name == "go.mod":
-        return "go"
-    if name in ("tsconfig.json", "package.json") or name.endswith((".ts", ".tsx", ".mts", ".cts")):
+    for lang, markers in PROJECT_MARKERS.items():
+        if name in markers:
+            return lang
+    if name == "tsconfig.json" or name.endswith((".ts", ".tsx", ".mts", ".cts")):
         return "typescript"
-    if name in ("pyproject.toml", "setup.py", "requirements.txt") or name.endswith(".py"):
+    if name.endswith(".py"):
         return "python"
 
     if not p.exists():
@@ -193,7 +230,7 @@ def detect_language_from_path(raw_path: str) -> str:
         matches.append("go")
     if (p / "tsconfig.json").is_file() or (p / "package.json").is_file():
         matches.append("typescript")
-    if any((p / marker).is_file() for marker in ("pyproject.toml", "setup.py", "requirements.txt")):
+    if any((p / marker).is_file() for marker in PROJECT_MARKERS["python"]):
         matches.append("python")
 
     if len(matches) == 1:
@@ -261,7 +298,7 @@ def _strip_router_flags(args: list[str]) -> tuple[str | None, str | None, list[s
             i += 1
             continue
         if tok == "--input":
-            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+            if i + 1 >= len(args) or not args[i + 1] or args[i + 1].startswith("--"):
                 raise RouterError("Параметр --input требует значения.")
             if input_path is not None:
                 raise RouterError("Параметр --input можно указать только один раз.")
@@ -284,6 +321,11 @@ def _strip_router_flags(args: list[str]) -> tuple[str | None, str | None, list[s
 
 
 def build_command(raw_args: list[str], base_dir: Path) -> tuple[str, list[str]]:
+    lang, _, cmd = _route(raw_args, base_dir)
+    return lang, cmd
+
+
+def _route(raw_args: list[str], base_dir: Path) -> tuple[str, str, list[str]]:
     if not raw_args:
         raise RouterError("Укажите команду (scan, check, publish, publish-build, prune-snapshots) или --help.")
     lang, input_path, rest = _strip_router_flags(raw_args)
@@ -334,9 +376,46 @@ def build_command(raw_args: list[str], base_dir: Path) -> tuple[str, list[str]]:
         elif lang == "dotnet":
             final_sub = ["--assembly", input_path, *final_sub]
         else:
+            # Native readers take a directory or tsconfig. Treating package.json
+            # as a compiler config silently scans files excluded by tsconfig.
+            path = Path(input_path)
+            if path.name.lower() in PROJECT_MARKERS[lang] and not path.is_dir():
+                if not path.is_file():
+                    raise RouterError(f"Файл проекта {input_path!r} не найден.")
+                input_path = str(path.parent)
             final_sub = ["--project", input_path, *final_sub]
 
-    return lang, [*reader_argv, command, *final_sub]
+    return lang, command, [*reader_argv, command, *final_sub]
+
+
+def _validate_check(token: str, args: list[str]) -> None:
+    env = os.environ
+    if (not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", token) or token.startswith(("eyes_scan_", "eyes_pub_"))
+            or any(token == env.get(key, "").strip() for key in ("EYES_RUNNER_TOKEN", "EYES_SCAN_RUNNER_TOKEN",
+                                                                "EYES_SCAN_EVENT_TOKEN"))):
+        raise RouterError("Для check требуется отдельный корректный EYES_CHECK_TOKEN.")
+    gitlab = env.get("GITLAB_CI") == "true" or any(
+        key in env for key in ("CI_PIPELINE_SOURCE", "CI_COMMIT_REF_PROTECTED", "CI_PIPELINE_ID"))
+    if (env.get("CI_PIPELINE_SOURCE") in ("merge_request_event", "external_pull_request_event")
+            or env.get("GITHUB_EVENT_NAME", "").startswith("pull_request") or env.get("CHANGE_ID")
+            or gitlab and (env.get("CI_COMMIT_REF_PROTECTED") != "true"
+                           or not env.get("CI_COMMIT_BRANCH") or env.get("CI_COMMIT_TAG"))):
+        raise RouterError("Проверка с токеном разрешена только в доверенном CI вне merge/pull requests.")
+    pinned = env.get("EYES_PLATFORM_URL", "")
+    explicit = _flag_value(args, "--platform")
+    if sum(arg.split("=", 1)[0] == "--platform" for arg in args) > 1:
+        raise RouterError("Параметр --platform можно указать только один раз.")
+    url = explicit or pinned
+    if (gitlab or env.get("CI") or env.get("JENKINS_URL")) and url.rstrip("/") != pinned.rstrip("/"):
+        raise RouterError("В CI адрес для check должен совпадать с защищённым EYES_PLATFORM_URL.")
+    try:
+        base = urlsplit(url)
+        if (not base.hostname or base.port == 0 or base.username is not None
+                or re.search(r"[\s\\?#\x00-\x1f\x7f]", url)
+                or not (base.scheme == "https" or base.scheme == "http" and base.hostname in ("127.0.0.1", "localhost", "::1"))):
+            raise ValueError
+    except ValueError:
+        raise RouterError("Для check с токеном укажите доверенный HTTPS-адрес. HTTP разрешён только на loopback.") from None
 
 
 def list_readers(base_dir: Path) -> str:
@@ -358,11 +437,39 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(list_readers(base_dir))
         return 0
     try:
-        _, cmd = build_command(args, base_dir)
+        child = os.environ.copy()
+        for name in ("REGISTRY_CHECK_TOKEN", "REGISTRY_PUBLISH_TOKEN", "PLATFORM_REGISTRY_CHECK_TOKEN",
+                     "PLATFORM_REGISTRY_PUBLISH_TOKEN", "PLATFORM_REGISTRY_CHECKTOKEN", "PLATFORM_REGISTRY_PUBLISHTOKEN",
+                     "EYES_SCAN_RUNNER_TOKEN", "EYES_SCAN_EVENT_TOKEN", "MCP_TOKENS"):
+            child.pop(name, None)
+        for name in ("EYES_RUNNER_TOKEN", "EYES_TOKEN", "EYES_CHECK_TOKEN"):
+            value = child.pop(name, "")
+            if value and any(arg == value or arg.endswith("=" + value) or (len(value) >= 32 and value in arg) for arg in args):
+                raise RouterError("Не передавайте токены Eyes в аргументах.")
+        _, command, cmd = _route(args, base_dir)
+        check_token = os.environ.get("EYES_CHECK_TOKEN", "").strip()
+        if command != "scan" and check_token and check_token == os.environ.get("EYES_TOKEN", "").strip():
+            raise RouterError("Для check и публикации требуются разные токены.")
+        if command != "prune-snapshots":
+            child.pop("ARTIFACTORY_TOKEN", None)
+            child.pop("ARTIFACTORY_API_KEY", None)
+        secret = ""
+        if command == "check":
+            secret = os.environ.get("EYES_CHECK_TOKEN", "")
+            if secret:
+                _validate_check(secret, cmd)
+                child["EYES_CHECK_TOKEN"] = secret
+        elif command in JVM_ONLY_COMMANDS or command == "publish":
+            secret = os.environ.get("EYES_TOKEN", "")
+            if secret:
+                child["EYES_TOKEN"] = secret
     except RouterError as err:
         sys.stderr.write(f"eyes-scanner: {err}\n")
         return 2
-    completed = subprocess.run(cmd, check=False)
+    completed = subprocess.run(cmd, env=child, check=False, capture_output=bool(secret))
+    if secret:
+        for stream, output in ((sys.stdout, completed.stdout), (sys.stderr, completed.stderr)):
+            stream.buffer.write(output.replace(os.fsencode(secret), b"[REDACTED]"))
     return completed.returncode
 
 

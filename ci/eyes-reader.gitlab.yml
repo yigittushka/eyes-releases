@@ -1,7 +1,8 @@
 .eyes-reader-scan:
   stage: test
   script:
-    - python3 "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" scan
+    - unset EYES_TOKEN EYES_CHECK_TOKEN EYES_RUNNER_TOKEN
+    - python3 -I "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" scan
   artifacts:
     access: developer
     expire_in: 1 week
@@ -11,8 +12,24 @@
 
 .eyes-reader-check:
   extends: .eyes-reader-scan
+  environment:
+    name: eyes-check
+    action: verify
   script:
-    - python3 "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" check
+    - unset EYES_RUNNER_TOKEN
+    - |
+      if [ "${EYES_CHECK_TOKEN:+set}" = set ]; then
+        if [ "${EYES_TOKEN:+set}" = set ]; then
+          echo "Scope EYES_TOKEN to eyes-publication only." >&2
+          exit 2
+        fi
+        case "${EYES_READER_JOB:-}" in
+          /*) ;;
+          *) echo "Set EYES_READER_JOB to the trusted absolute path on the runner." >&2; exit 2 ;;
+        esac
+      fi
+      unset EYES_TOKEN
+      python3 -I "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" check
   artifacts:
     paths:
       - .eyes-reader/manifest.json
@@ -26,4 +43,5 @@
   environment:
     name: eyes-publication
   script:
-    - python3 "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" publish
+    - unset EYES_CHECK_TOKEN EYES_RUNNER_TOKEN
+    - python3 -I "${EYES_READER_JOB:-$([ -f readers/ci/eyes-reader-job.py ] && printf %s readers/ci/eyes-reader-job.py || printf %s ci/eyes-reader-job.py)}" publish
