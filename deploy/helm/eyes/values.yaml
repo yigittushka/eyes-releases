@@ -20,8 +20,20 @@ platform:
     repository: eyes-platform
     # The release writes the digest of the built image here.
     digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-  # The state is in the database, so replicas share nothing but it; migrations hold Flyway's lock.
+  # For maintenance, set replicas to 0 and sync first. Wait for the platform pods
+  # and database sessions to close before enabling the migration Job in a second sync.
   replicas: 2
+  # Run only Flyway using the platform image. After the Job completes successfully,
+  # set this back to false, restore replicas and prune the completed Job.
+  migrationJob: false
+  # Auto uses Recreate for a single replica and RollingUpdate for two or more.
+  # Recreate stops the old pods before starting the requested number of new pods.
+  updateStrategy: Auto
+  # The startup probe checks every five seconds. Include time for database migrations.
+  startupTimeoutSeconds: 1800
+  # Allow additional time for scheduling, pulling the image and readiness.
+  # Also bounds the entire optional migration Job, including image pulls.
+  progressDeadlineSeconds: 2400
   # The user and group the platform runs as: never root, and a number Kubernetes can check. The image's own user.
   runAsUser: 10001
   runAsGroup: 10001

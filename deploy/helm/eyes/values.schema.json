@@ -24,8 +24,14 @@
           "properties": {
             "extraEnv": { "type": "array", "items": { "$ref": "#/definitions/envVar" } },
             "nativeImage": { "type": "boolean" },
+            "migrationJob": { "type": "boolean" },
+            "updateStrategy": { "enum": ["Auto", "Recreate", "RollingUpdate"] },
+            "startupTimeoutSeconds": { "type": "integer", "minimum": 5, "multipleOf": 5, "maximum": 2147483645 },
+            "progressDeadlineSeconds": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
             "resolver": false
-          }
+          },
+          "if": { "required": ["migrationJob"], "properties": { "migrationJob": { "const": true } } },
+          "then": { "properties": { "replicas": { "const": 0 } } }
         }
       ]
     },
@@ -35,8 +41,13 @@
         {
           "required": ["resolver"],
           "properties": {
+            "replicas": { "minimum": 1 },
             "resolver": { "type": "string", "minLength": 1 },
             "extraEnv": false,
+            "migrationJob": false,
+            "updateStrategy": false,
+            "startupTimeoutSeconds": false,
+            "progressDeadlineSeconds": false,
             "nativeImage": false
           }
         }
@@ -1343,7 +1354,7 @@
       "required": ["image", "replicas", "runAsUser", "runAsGroup", "resources", "spreadOverNodes"],
       "properties": {
         "image": { "$ref": "#/definitions/image" },
-        "replicas": { "type": "integer", "minimum": 1 },
+        "replicas": { "type": "integer", "minimum": 0 },
         "runAsUser": { "description": "Never root.", "type": "integer", "minimum": 1 },
         "runAsGroup": { "type": "integer", "minimum": 1 },
         "resources": { "$ref": "#/definitions/resources" },
@@ -1355,6 +1366,10 @@
         "spreadOverNodes": { "enum": ["ScheduleAnyway", "DoNotSchedule"] },
         "extraEnv": true,
         "nativeImage": true,
+        "migrationJob": true,
+        "updateStrategy": true,
+        "startupTimeoutSeconds": true,
+        "progressDeadlineSeconds": true,
         "resolver": true
       }
     },

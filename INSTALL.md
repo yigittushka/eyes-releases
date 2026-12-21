@@ -50,18 +50,18 @@
 Поставка поддерживает два способа доставки артефактов в контур:
 
 1. **Через корпоративное зеркало OCI-реестра (AppSec → внутренний реестр/Artifactory, без архива `.tar.gz`):**
-   - Три закрытых non-root образа (`eyes-platform:0.2.10`, `eyes-console:0.2.10`, `eyes-scanner:0.2.10`) проходят штатное ИБ-сканирование и зеркалируются во внутренний реестр организации.
+   - Три закрытых non-root образа (`eyes-platform:0.2.11`, `eyes-console:0.2.11`, `eyes-scanner:0.2.11`) проходят штатное ИБ-сканирование и зеркалируются во внутренний реестр организации.
    - Текстовые манифесты развёртывания (Helm-чарт `deploy/helm/eyes`, `values-quickstart.yaml`, `compose.yaml`, `INSTALL.html`) берутся напрямую из внутреннего Git-репозитория деплоя; файл `images.values.yaml` формируется из фактических дайджестов в зеркале одной командой (Шаг 1 в § 4). Загружать `.tar.gz` в raw-репозиторий и распаковывать бинарники на ВМ не требуется.
-2. **Офлайн-комплект единым архивом `eyes-0.2.10-amd64.tar.gz` (изолированный контур без зеркала реестра):**
+2. **Офлайн-комплект единым архивом `eyes-0.2.11-amd64.tar.gz` (изолированный контур без зеркала реестра):**
    - Архив распаковывается на бастионе, сверяется по `SHA256SUMS`, образы переносятся во внутренний реестр через `skopeo copy --preserve-digests` (или загружаются на пилотную ВМ через `docker load -i`).
 
 | Артефакт (в зеркале / в архиве) | Назначение | Куда передаётся |
 |---|---|---|
-| `eyes-platform:0.2.10` / `platform-native.oci.tar` | Закрытый нативный OCI-образ бэкенда (`linux/amd64`, distroless, non-root UID `10001`, встроенные адаптеры PostgreSQL/Oracle/MySQL/SQL Server/ClickHouse/MongoDB) | Внутренний OCI-реестр |
-| `eyes-console:0.2.10` / `console.oci.tar` | OCI-образ веб-консоли (`linux/amd64`, Nginx unprivileged, UID `101`, встроенная офлайн-справка `/docs.html`) | Внутренний OCI-реестр |
-| `eyes-scanner:0.2.10` / `scanner.oci.tar` | Закрытый distroless OCI-образ сканеров и воркера (`linux/amd64`, UID `10001`, без shell: `eyes-runner`, роутер `eyes-scanner`, `eyes-reader-job.py`, движки `jvm`, `go`, `dotnet`, `python`, автоподхват CA из `/etc/eyes/ca`) | Внутренний OCI-реестр (для воркера в K8s/Docker и шагов CI) |
+| `eyes-platform:0.2.11` / `platform-native.oci.tar` | Закрытый нативный OCI-образ бэкенда (`linux/amd64`, distroless, non-root UID `10001`, встроенные адаптеры PostgreSQL/Oracle/MySQL/SQL Server/ClickHouse/MongoDB) | Внутренний OCI-реестр |
+| `eyes-console:0.2.11` / `console.oci.tar` | OCI-образ веб-консоли (`linux/amd64`, Nginx unprivileged, UID `101`, встроенная офлайн-справка `/docs.html`) | Внутренний OCI-реестр |
+| `eyes-scanner:0.2.11` / `scanner.oci.tar` | Закрытый distroless OCI-образ сканеров и воркера (`linux/amd64`, UID `10001`, без shell: `eyes-runner`, роутер `eyes-scanner`, `eyes-reader-job.py`, движки `jvm`, `go`, `dotnet`, `python`, автоподхват CA из `/etc/eyes/ca`) | Внутренний OCI-реестр (для воркера в K8s/Docker и шагов CI) |
 | `readers/` *(в архиве `.tar.gz`)* | Автономные файлы для запуска без контейнеров: `readers/eyes-scanner`, нативные ELF `eyes-reader-jvm`, `eyes-reader-go`, `eyes-reader-dotnet`, `eyes-reader-python.pyz` (Python 3.9+), офлайн-бандл `eyes-reader-typescript.tar.gz` (Node 22+) и `readers/ci/` | Опционально: bare-metal ВМ / CI-агенты без Docker (и Node 22+ для TypeScript) |
-| `deploy/helm/eyes` / `eyes-0.2.10.tgz` | Helm-чарт (Kubernetes 1.30+, проверяет все ключи через `values.schema.json`) | Рабочее место `helm` / OCI-реестр / Argo CD |
+| `deploy/helm/eyes` / `eyes-0.2.11.tgz` | Helm-чарт (Kubernetes 1.30+, проверяет все ключи через `values.schema.json`) | Рабочее место `helm` / OCI-реестр / Argo CD |
 | `images.values.yaml` | Зафиксированные `sha256`-дайджесты образов и `platform.nativeImage: true` | Передаётся в `helm` последним `-f` |
 | `values-quickstart.yaml` | Минимальный шаблон конфигурации (`eyes-site.yaml`) | База для вашего `eyes-site.yaml` |
 | `compose.yaml` | Быстрый запуск пилота на одном хосте (Docker Compose + встроенная PostgreSQL) | Пилотная ВМ / локальная проверка |
@@ -168,28 +168,28 @@
 Задайте переменные контура (все команды шагов 1–5 используют их без ручного редактирования):
 
 - **Вариант А — образы уже отзеркалированы во внутренний OCI-реестр (без архива `.tar.gz`):**
-  Перейдите в каталог с Helm-чартом (например, корень внутреннего Git-репозитория деплоя с `deploy/helm/eyes` или каталог с `eyes-0.2.10.tgz`). В `REGISTRY` укажите путь в зеркале до репозиториев `eyes-platform` и `eyes-console` (например, `registry-mirror.example.test/eyes`):
+  Перейдите в каталог с Helm-чартом (например, корень внутреннего Git-репозитория деплоя с `deploy/helm/eyes` или каталог с `eyes-0.2.11.tgz`). В `REGISTRY` укажите путь в зеркале до репозиториев `eyes-platform` и `eyes-console` (например, `registry-mirror.example.test/eyes`):
   ```bash
   export REGISTRY="registry-mirror.example.test/eyes"
   export NS="eyes"
   export EYES_HOST="eyes.example.test"
   export DB_SECRET="eyes-database"
   export ADMIN_SECRET="eyes-admin"
-  export CHART_REF="./eyes-0.2.10.tgz"
+  export CHART_REF="./eyes-0.2.11.tgz"
   [ -f "$CHART_REF" ] || export CHART_REF="./deploy/helm/eyes"
   ```
 
-- **Вариант Б — установка из офлайн-архива `eyes-0.2.10-amd64.tar.gz`:**
+- **Вариант Б — установка из офлайн-архива `eyes-0.2.11-amd64.tar.gz`:**
   ```bash
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -c eyes-0.2.10-amd64.tar.gz.sha256
+    sha256sum -c eyes-0.2.11-amd64.tar.gz.sha256
   else
-    shasum -a 256 -c eyes-0.2.10-amd64.tar.gz.sha256
+    shasum -a 256 -c eyes-0.2.11-amd64.tar.gz.sha256
   fi &&
-  tar -xzf eyes-0.2.10-amd64.tar.gz &&
-  cd eyes-0.2.10-amd64 &&
+  tar -xzf eyes-0.2.11-amd64.tar.gz &&
+  cd eyes-0.2.11-amd64 &&
   export REGISTRY="registry.example.test/eyes" NS="eyes" EYES_HOST="eyes.example.test" \
-    DB_SECRET="eyes-database" ADMIN_SECRET="eyes-admin" CHART_REF="./eyes-0.2.10.tgz"
+    DB_SECRET="eyes-database" ADMIN_SECRET="eyes-admin" CHART_REF="./eyes-0.2.11.tgz"
   ```
 
 ### Шаг 1. Подготовить образы и `images.values.yaml`
@@ -217,8 +217,8 @@
       fi
       printf '%s\n' "$digest"
     }
-    PLATFORM_DIGEST=$(resolve_eyes_digest "${REGISTRY}/eyes-platform:0.2.10")
-    CONSOLE_DIGEST=$(resolve_eyes_digest "${REGISTRY}/eyes-console:0.2.10")
+    PLATFORM_DIGEST=$(resolve_eyes_digest "${REGISTRY}/eyes-platform:0.2.11")
+    CONSOLE_DIGEST=$(resolve_eyes_digest "${REGISTRY}/eyes-console:0.2.11")
     cat > images.values.yaml <<EOF
   platform:
     nativeImage: true
@@ -241,12 +241,12 @@
       shasum -a 256 -c SHA256SUMS
     fi
     skopeo copy --preserve-digests oci-archive:platform-native.oci.tar \
-      "docker://${REGISTRY}/eyes-platform:0.2.10"
+      "docker://${REGISTRY}/eyes-platform:0.2.11"
     skopeo copy --preserve-digests oci-archive:console.oci.tar \
-      "docker://${REGISTRY}/eyes-console:0.2.10"
+      "docker://${REGISTRY}/eyes-console:0.2.11"
     if [ -f scanner.oci.tar ]; then
       skopeo copy --preserve-digests oci-archive:scanner.oci.tar \
-        "docker://${REGISTRY}/eyes-scanner:0.2.10"
+        "docker://${REGISTRY}/eyes-scanner:0.2.11"
     fi
   )
   ```
@@ -405,13 +405,13 @@ curl -s -o /dev/null -w '%{http_code}\n' "https://${EYES_HOST}/platform/actuator
 Скопируйте `deploy/quickstart/compose.yaml` в рабочий каталог (в качестве `compose.yaml`) и задайте префикс зеркала:
 
 ```bash
-PLATFORM_IMG="registry-mirror.example.test/eyes/eyes-platform:0.2.10"
-CONSOLE_IMG="registry-mirror.example.test/eyes/eyes-console:0.2.10"
+PLATFORM_IMG="registry-mirror.example.test/eyes/eyes-platform:0.2.11"
+CONSOLE_IMG="registry-mirror.example.test/eyes/eyes-console:0.2.11"
 docker pull "$PLATFORM_IMG" &&
 docker pull "$CONSOLE_IMG"
 ```
 
-**Вариант Б — установка из офлайн-архива `eyes-0.2.10-amd64.tar.gz`:**
+**Вариант Б — установка из офлайн-архива `eyes-0.2.11-amd64.tar.gz`:**
 
 ```bash
 verify_eyes_checksum() {
@@ -421,16 +421,16 @@ verify_eyes_checksum() {
     shasum -a 256 -c "$1"
   fi
 }
-verify_eyes_checksum eyes-0.2.10-amd64.tar.gz.sha256 &&
-tar -xzf eyes-0.2.10-amd64.tar.gz &&
-cd eyes-0.2.10-amd64 &&
+verify_eyes_checksum eyes-0.2.11-amd64.tar.gz.sha256 &&
+tar -xzf eyes-0.2.11-amd64.tar.gz &&
+cd eyes-0.2.11-amd64 &&
 verify_eyes_checksum SHA256SUMS &&
 platform_load=$(docker load -i platform-native.oci.tar) &&
-docker tag "${platform_load##* }" eyes-platform:0.2.10 &&
+docker tag "${platform_load##* }" eyes-platform:0.2.11 &&
 console_load=$(docker load -i console.oci.tar) &&
-docker tag "${console_load##* }" eyes-console:0.2.10 &&
-PLATFORM_IMG="eyes-platform:0.2.10" &&
-CONSOLE_IMG="eyes-console:0.2.10"
+docker tag "${console_load##* }" eyes-console:0.2.11 &&
+PLATFORM_IMG="eyes-platform:0.2.11" &&
+CONSOLE_IMG="eyes-console:0.2.11"
 ```
 
 Для первого запуска сохраните `EYES_ADMIN_PASSWORD` и `EYES_DB_PASSWORD` в файле `.env` рядом с `compose.yaml`. Команда ниже создаёт его с двумя случайными паролями и закрытыми правами. Если файл уже есть, используйте сохранённые значения. Docker и приложение используют пароль БД при первом создании тома. Сохраните файл для следующих запусков.
@@ -443,7 +443,7 @@ CONSOLE_IMG="eyes-console:0.2.10"
   db_pw=$(openssl rand -hex 24)
   {
     printf 'EYES_ADMIN_PASSWORD=%s\nEYES_DB_PASSWORD=%s\n' "$admin_pw" "$db_pw"
-    printf 'EYES_PLATFORM_IMAGE=%s\nEYES_CONSOLE_IMAGE=%s\n' "${PLATFORM_IMG:-eyes-platform:0.2.10}" "${CONSOLE_IMG:-eyes-console:0.2.10}"
+    printf 'EYES_PLATFORM_IMAGE=%s\nEYES_CONSOLE_IMAGE=%s\n' "${PLATFORM_IMG:-eyes-platform:0.2.11}" "${CONSOLE_IMG:-eyes-console:0.2.11}"
   } > .env
 )
 ```
@@ -489,7 +489,7 @@ docker compose --env-file .env -f compose.yaml exec -T console \
    - **Автосканирование JVM.** Откройте «Автосканирование → Настроить». Нажмите «Загрузить план» и выберите `eyes-scan-plan.json` или заполните поля вручную. Загрузка меняет только два режима и общий лимит потоков в форме. Ключи, фильтры и параметры повторов сохраняются. До нажатия «Сохранить» режимы не применяются.
    - **Прямая публикация из CI/CD** остаётся отдельным вариантом для тех, у кого сканер запускается в пайплайне (а также для не-JVM стеков: Go, .NET, Python, TypeScript). Для режима «Всё на Linux / VM» для JVM этот шаг можно пропустить.
      1. **Где взять сканер:**
-        - **Через OCI-образ `<registry>/eyes-scanner:0.2.10`** *(рекомендуется при доставке через зеркало реестра — ничего ставить на агент не нужно; внутри `jvm`, `go`, `dotnet`, `python` и подхват CA из `/etc/eyes/ca`)*;
+        - **Через OCI-образ `<registry>/eyes-scanner:0.2.11`** *(рекомендуется при доставке через зеркало реестра — ничего ставить на агент не нужно; внутри `jvm`, `go`, `dotnet`, `python` и подхват CA из `/etc/eyes/ca`)*;
         - **Либо из распакованного каталога `readers/`** в базовом образе CI-раннера / Nexus raw-репозитории (`eyes-reader-jvm`, `eyes-reader-go`, `eyes-reader-dotnet` статические; `eyes-reader-python.pyz` — Python 3.9+; `eyes-reader-typescript.tar.gz` — Node 22+ без `npm install`).
      2. **Разделите доступ к проверке и публикации.** Для публикации откройте **Подключения → Источники → Манифесты из CI/CD**, выпустите Bearer-токен и сохраните его в секретах задания публикации как `EYES_TOKEN`.
 
@@ -506,13 +506,13 @@ docker compose --env-file .env -f compose.yaml exec -T console \
         Ожидайте `stored=false` и логическое поле `breaking` в ответе текущей платформы. При обычных настройках код возврата 1 означает несовместимое изменение, 2 означает ошибку проверки.
 
      3. **Как вызывать в пайплайне:**
-        - **Контейнером `eyes-scanner:0.2.10` (JVM / Go / .NET / Python):**
+        - **Контейнером `eyes-scanner:0.2.11` (JVM / Go / .NET / Python):**
           ```bash
           docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mode=1777 \
             -v "$PWD:/work:ro" \
             -v /path/to/corp-ca:/etc/eyes/ca:ro \
             -e EYES_TOKEN \
-            registry-mirror.example.test/eyes/eyes-scanner:0.2.10 \
+            registry-mirror.example.test/eyes/eyes-scanner:0.2.11 \
             publish --input /work/<build/libs/app.jar|bin/Release/App.dll|.> \
               --service <name> --version <ver> --platform https://<host>/platform --environment <stand>
           ```
@@ -526,7 +526,7 @@ docker compose --env-file .env -f compose.yaml exec -T console \
 
         При ошибке проверки хотя бы одного артефакта `prune-snapshots` возвращает код `2`, в том числе с `--dry-run true`. Команда сохраняет непроверенные записи. Если часть артефактов подтверждённо отсутствует (HTTP 404 или 410), в обычном режиме их записи уже могут быть удалены. После восстановления доступа повторите проверку с начала. Пропуск изменившейся записи сервером (`skipped`) сам по себе ошибкой проверки не считается.
 
-        При интеграции напрямую с HTTP API укажите `dryRun=false` в запросе публикации. По умолчанию API выполняет проверку. В обоих случаях возможен HTTP 200. Перед публикацией в конкретный стенд сверьте digest артефакта с образом готового pod. При расхождении сохраните манифест как артефакт CI и пропустите запись в этот стенд. В поставке 0.2.10 позднее событие предыдущего релиза может вернуть в реестр стенда старую версию даже после отката приложения. После публикации и после отката проверьте имя, версию и digest в реестре Eyes. Если старое задание уже записало свой результат, повторно опубликуйте манифест действующей сборки и проверьте его чтением из того же стенда.
+        При интеграции напрямую с HTTP API укажите `dryRun=false` в запросе публикации. По умолчанию API выполняет проверку. В обоих случаях возможен HTTP 200. Перед публикацией в конкретный стенд сверьте digest артефакта с образом готового pod. При расхождении сохраните манифест как артефакт CI и пропустите запись в этот стенд. В поставке 0.2.11 позднее событие предыдущего релиза может вернуть в реестр стенда старую версию даже после отката приложения. После публикации и после отката проверьте имя, версию и digest в реестре Eyes. Если старое задание уже записало свой результат, повторно опубликуйте манифест действующей сборки и проверьте его чтением из того же стенда.
         Для TypeScript запускайте сканер в рабочем каталоге сборки, где установлены зависимости сервиса по его lock-файлу. Комплект содержит зависимости самого сканера. Если в результате `uses: []`, проверьте наличие зависимостей проекта и повторите чтение до публикации.
         *(Готовые обёртки для Jenkins / GitLab CI лежат в `readers/ci/eyes-reader-job.py` и `readers/ci/eyes-reader.gitlab.yml`; примеры — в консоли на вкладке **Слои и доступы**.)*
    - **Трассы (Jaeger / Tempo / Elastic APM)** и метрики **Istio** включаются в `eyes-site.yaml` (блоки `traces.*` и `traffic.*` в [HELM-VALUES.md](HELM-VALUES.md)).
@@ -614,7 +614,7 @@ kubectl -n pilot-green get pods -o custom-columns='POD:.metadata.name,READY:.sta
 одним стендом и сервисом, а события после push подключите позже.
 
 1. В блоке «Автосканирование» выберите «Всё на Linux / VM». Проверьте обе строки и общий лимит, по умолчанию 2 потока. Для 80 сервисов достаточно одного процесса раннера, который берёт задания из очереди. Фактические ресурсы подбирайте по размеру слоёв и JAR, скорости диска и сети.
-2. Выпустите ключ раннера. Передайте его исполнителю защищённым способом. Запустите контейнер `eyes-scanner:0.2.10 listen` (на ВМ с Docker или в Kubernetes `Deployment`) либо установите bare-metal службу systemd по [инструкции раннера](manifest-scanning.md#подготовка-исполнителя). В этом режиме не нужны джоба и токен Jenkins.
+2. Выпустите ключ раннера. Передайте его исполнителю защищённым способом. Запустите контейнер `eyes-scanner:0.2.11 listen` (на ВМ с Docker или в Kubernetes `Deployment`) либо установите bare-metal службу systemd по [инструкции раннера](manifest-scanning.md#подготовка-исполнителя). В этом режиме не нужны джоба и токен Jenkins.
 3. Сохраните настройки. Убедитесь, что раннер подключился (`docker logs eyes-runner` / `kubectl logs deploy/eyes-runner` либо `sudo journalctl -u eyes-runner -n 30`; для bare-metal systemd при включённой очистке проверьте также `systemctl list-timers eyes-cleanup.timer`). При первом чтении Eyes сопоставит запущенные версии с каталогом и поставит пропуски в очередь. Прогресс относится к выбранному стенду.
 4. Один раз настройте [отправку события после push](manifest-scanning.md#новые-сборки-без-jenkins). Подойдут уведомитель реестра или адаптер, который преобразует его формат в JSON Eyes. Для доступа напрямую к бэкенду путь начинается с `/api/platform/`, через консоль — с `/platform/api/platform/`. Используйте отдельный ключ `EYES_SCAN_EVENT_TOKEN`. Ключ раннера не даёт права отправлять уведомления.
 5. Для проверки опубликуйте тестовый образ и повторите то же событие. Должна появиться одна запись со статусом «Готово». До выкладки версия стенда не изменится. После выкладки проверьте digest и прогресс. При пропуске уведомления версия будет найдена через Kubernetes.
@@ -634,12 +634,24 @@ kubectl -n pilot-green get pods -o custom-columns='POD:.metadata.name,READY:.sta
 
 ### Обновление и откат
 - **Перед обновлением сохраните снимок PostgreSQL и проверьте его восстановление в отдельную БД.** Зафиксируйте версию схемы, образы и настройки, включая ссылки на секреты. `helm rollback` возвращает манифесты Kubernetes с прежним адресом БД. Выполненные миграции Flyway остаются в базе.
-- **При первом переходе на V68 выделите окно обслуживания.** Построение индекса BRIN блокирует запись в `source_snapshot`. PostgreSQL 16 и новее строит индекс по выражению без переписывания таблицы. PostgreSQL 15 добавляет хранимый столбец и переписывает таблицу под блокировкой `ACCESS EXCLUSIVE`. На копии базы проверьте длительность и объём WAL, а для версии 15 также запас места под вторую копию таблицы с индексами. Завершите запросы и остановите старые реплики платформы до миграции. Запустите одну новую реплику с достаточным временем на запуск, дождитесь завершения Flyway и готовности приложения, затем верните остальные реплики.
 - **Продление `license.key` без рестарта:** при обновлении Secret `eyes-license` платформа перечитывает смонтированный `/etc/eyes/license/license.key` автоматически в течение 1 минуты.
+
+**В 0.2.11 изменена контрольная сумма V68.** Подходит для новой БД или исправной схемы до V67 включительно. Перед переходом проверьте все записи `SELECT version, success FROM flyway_schema_history WHERE version = '68'`. Если старая V68 уже применена, оставьте прежнюю БД с прежней версией приложения. Используйте отдельную пустую БД для нового теста или восстановите проверенную копию до V68. Не удаляйте строки истории и не выполняйте `repair` для обхода проверки. На пустой БД потребуется заново настроить Eyes.
+
+Новая V68 сохраняет накопленные снимки без перезаписи таблицы. PostgreSQL 16+ создаёт вспомогательный индекс BRIN только на пустой таблице. Для существующей истории индекс можно построить в период низкой нагрузки после проверки его отсутствия, вне транзакции, только на PostgreSQL 16+ и с учётом схемы БД.
+
+```sql
+CREATE INDEX CONCURRENTLY source_snapshot_retention ON public.source_snapshot
+    USING brin ((LEAST(taken_at, checked_at)))
+    WITH (pages_per_range = 16, autosummarize = on);
+ANALYZE public.source_snapshot;
+```
+
+При отсутствии индекса очистка работает по времени проверки снимка. В чарте `platform.updateStrategy: Auto` выбирает `Recreate` для одной реплики и `RollingUpdate` для нескольких. По умолчанию `platform.startupTimeoutSeconds` равен 1800, `platform.progressDeadlineSeconds` равен 2400.
 
 **При первом переходе с версии схемы ниже V75 на V75 или выше выделите окно обслуживания.** V75 добавляет столбец в `service_manifest` и представление `current_service_manifest`. Подготовленный запрос старой реплики внутри транзакции может вернуть ошибку `cached plan must not change result type`. У пользователя в этот момент возможен HTTP 500 при открытии карты. Блокировка Flyway координирует миграции, но оставляет старым процессам возможность читать БД.
 
-1. Закройте доступ пользователей и клиентов API. Приостановите публикации CI, сканеры, фоновые задания, автомасштабирование и GitOps. Дождитесь завершения запросов. **До миграции** остановите все старые экземпляры платформы, работающие с этой БД, включая реплики в других кластерах. В Compose остановите сервис `platform`, сохранив том PostgreSQL.
+1. Закройте доступ пользователей и клиентов API. Приостановите публикации CI, сканеры, фоновые задания, автомасштабирование и автоматическую синхронизацию GitOps. Дождитесь завершения запросов. В Helm или Argo CD примените отдельным шагом чарт 0.2.11 с `platform.replicas: 0` и `platform.migrationJob: false`. **До миграции** остановите все старые экземпляры платформы, работающие с этой БД, включая реплики в других кластерах. В Compose остановите сервис `platform`, сохранив том PostgreSQL.
 2. Проверьте подключения в целевой БД. В `pg_stat_activity` не должно остаться сессий платформы, включая `idle`. Если есть внешний пул, проверьте и его. Пока подключения остаются или старые процессы могут запуститься снова, отложите обновление. Выполните запрос из отдельной сессии администратора в БД Eyes и сверьте результат с учётными записями платформы.
 
    ```sql
@@ -650,8 +662,9 @@ kubectl -n pilot-green get pods -o custom-columns='POD:.metadata.name,READY:.sta
    GROUP BY usename, state
    ```
 
-3. Запустите одну реплику новой версии (для Helm укажите `--set platform.replicas=1`). Дождитесь готовности, проверьте успешные записи в `flyway_schema_history`, вход, карту и историю манифестов. Повторный запуск на копии базы должен сохранить данные и число выполненных миграций.
-4. После успешной проверки верните штатное число реплик. Сверьте версии и готовность всех экземпляров, затем откройте доступ и возобновите задания, масштабирование и GitOps.
+3. В Helm или Argo CD оставьте `platform.replicas: 0`, включите `platform.migrationJob: true` и выполните отдельную синхронизацию. Дождитесь `Complete` у Job миграции. В Helm используйте `--wait --wait-for-jobs --timeout 45m`. При ошибке оставьте платформу остановленной и проверьте лог Job. После исправления причины удалите только неудачный Job перед повтором. В Compose Flyway запускается при старте платформы.
+4. Выключите `platform.migrationJob`. Запустите одну реплику новой версии (для Helm укажите `--set platform.replicas=1`). Дождитесь готовности, проверьте успешные записи в `flyway_schema_history`, вход, карту и историю манифестов. Повторный запуск на копии базы должен сохранить данные и число выполненных миграций.
+5. После успешной проверки верните штатное число реплик. Сверьте версии и готовность всех экземпляров, затем откройте доступ и возобновите задания, масштабирование и GitOps.
 
 **Возврат на копию БД.** Выделите окно обслуживания. При смене адреса через `RollingUpdate` старая и новая реплики могут одновременно обслуживать запросы. Клиент может получить данные из обеих баз даже при HTTP 200.
 

@@ -1,8 +1,8 @@
 apiVersion: v2
-appVersion: 0.2.10
+appVersion: 0.2.11
 description: Eyes - the map of how services are connected. The platform and its console;
   the database is the customer's own.
 kubeVersion: '>=1.30.0-0'
 name: eyes
 type: application
-version: 0.2.10
+version: 0.2.11

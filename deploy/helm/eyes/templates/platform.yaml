@@ -1,5 +1,17 @@
 {{- $v := .Values -}}
 {{- $p := $v.platform -}}
+{{- if and $p.migrationJob (ne (int $p.replicas) 0) -}}
+{{- fail "platform.migrationJob requires platform.replicas=0. Scale down and wait for all platform pods to stop before enabling the Job" -}}
+{{- end -}}
+{{- $strategy := $p.updateStrategy | default "Auto" -}}
+{{- if eq $strategy "Auto" -}}
+{{- $strategy = ternary "Recreate" "RollingUpdate" (le (int $p.replicas) 1) -}}
+{{- end -}}
+{{- $startup := $p.startupTimeoutSeconds | default 1800 | int -}}
+{{- $deadline := $p.progressDeadlineSeconds | default 2400 | int -}}
+{{- if le $deadline $startup -}}
+{{- fail "Set platform.progressDeadlineSeconds above platform.startupTimeoutSeconds to allow for image pulls and readiness" -}}
+{{- end -}}
 {{- $fullname := include "eyes.fullname" . -}}
 {{- $trust := include "eyes.trust" . -}}
 {{- /* The platform's settings as variables; application.yml names each. A secret is only ever a reference. */ -}}
@@ -13,6 +25,8 @@
 {{- $env = append $env (dict "name" "PLATFORM_DB_USER" "value" $v.database.username) -}}
 {{- end -}}
 {{- $env = append $env (dict "name" "PLATFORM_DB_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" $v.database.secret.name "key" $v.database.secret.passwordKey))) -}}
+{{- /* Only database access and the runtime's trust configuration belong in the Job. */ -}}
+{{- $migrationEnv := append $env (dict "name" "EYES_MIGRATE_ONLY" "value" "true") -}}
 {{- if $v.database.maxPoolSize -}}{{- $env = append $env (dict "name" "PLATFORM_DB_MAX_POOL_SIZE" "value" (printf "%d" (int64 $v.database.maxPoolSize))) -}}{{- end -}}
 {{- $env = append $env (dict "name" "PLATFORM_ENVIRONMENT" "value" $v.environment) -}}
 {{- if $v.stands -}}
@@ -299,16 +313,19 @@
 {{- $env = append $env (dict "name" "TEAM_ROLES" "value" (join "," $v.teams.roles)) -}}
 {{- /* The platform observes; it is not traced itself. */ -}}
 {{- $env = append $env (dict "name" "OTEL_JAVAAGENT_ENABLED" "value" "false") -}}
+{{- $runtimeEnv := list -}}
 {{- if $p.nativeImage -}}
 {{- if $trust -}}
-{{- $env = append $env (dict "name" "EYES_TRUST_CA_DIR" "value" "/etc/eyes/ca") -}}
+{{- $runtimeEnv = append $runtimeEnv (dict "name" "EYES_TRUST_CA_DIR" "value" "/etc/eyes/ca") -}}
 {{- end -}}
 {{- else -}}
-{{- $env = append $env (dict "name" "JAVA_TOOL_OPTIONS" "value" "-XX:MaxRAMPercentage=70.0") -}}
+{{- $runtimeEnv = append $runtimeEnv (dict "name" "JAVA_TOOL_OPTIONS" "value" "-XX:MaxRAMPercentage=70.0") -}}
 {{- if $trust -}}
-{{- $env = append $env (dict "name" "JDK_JAVA_OPTIONS" "value" "-Djavax.net.ssl.trustStore=/etc/eyes/truststore/cacerts.p12 -Djavax.net.ssl.trustStoreType=PKCS12") -}}
+{{- $runtimeEnv = append $runtimeEnv (dict "name" "JDK_JAVA_OPTIONS" "value" "-Djavax.net.ssl.trustStore=/etc/eyes/truststore/cacerts.p12 -Djavax.net.ssl.trustStoreType=PKCS12") -}}
 {{- end -}}
 {{- end -}}
+{{- $env = concat $env $runtimeEnv -}}
+{{- $migrationEnv = concat $migrationEnv $runtimeEnv -}}
 {{- with $v.scanner -}}
 {{- if and .enabled .autoGenerateToken -}}
 {{- $ref := dict "name" (include "eyes.runnerSecret" $) "key" "runner-token" -}}
@@ -319,6 +336,7 @@
 {{- /* Include legacy extraEnv and Spring's platform.registry aliases in the same check. */ -}}
 {{- $tokens := dict -}}
 {{- range $env -}}
+{{- if eq .name "EYES_MIGRATE_ONLY" -}}{{- fail "EYES_MIGRATE_ONLY is reserved for platform.migrationJob" -}}{{- end -}}
 {{- /* NUL cannot be passed to a process. YAML may rewrite C1 or drop the whole list. */ -}}
 {{- if regexMatch "[\\x00\\x7f-\\x9f]" (toString .) -}}
 {{- fail (printf "Unsupported control character in platform environment variable %s" .name) -}}
@@ -340,30 +358,61 @@
 {{- fail "manifests.checkTokenSecret must use a different Secret key from manifests.publishTokenSecret, runner and event tokens" -}}
 {{- end -}}
 {{- end -}}
+{{- /* Share the image, security context, trust store and scheduling between both workloads. */ -}}
+{{- $components := list "platform" -}}
+{{- if $p.migrationJob -}}{{- $components = append $components "migration" -}}{{- end -}}
+{{- range $component := $components -}}
+{{- $migrate := eq $component "migration" -}}
+{{- if $migrate }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- /* Keep the completed Job until explicitly pruned. No hook, TTL or revision in its name. */ -}}
+  {{- $job := printf "%s-migrate-%s" $fullname ($.Chart.Version | lower | replace "." "-" | replace "+" "-") }}
+  {{- if gt (len $job) 63 }}
+  {{- $job = printf "%s-migrate-%s" ($fullname | trunc 42 | trimSuffix "-") ($job | sha256sum | trunc 12) }}
+  {{- end }}
+  name: {{ $job }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  labels:
+    {{- include "eyes.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: migration
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ $deadline }}
+{{- else }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $fullname }}-platform
   labels:
-    {{- include "eyes.labels" . | nindent 4 }}
+    {{- include "eyes.labels" $ | nindent 4 }}
     app.kubernetes.io/component: platform
 spec:
   replicas: {{ $p.replicas }}
+  progressDeadlineSeconds: {{ $deadline }}
   revisionHistoryLimit: 5
-  # A new pod is ready before an old one goes: reading never stops during an upgrade.
   strategy:
-    type: RollingUpdate
+    type: {{ $strategy }}
+    {{- if eq $strategy "RollingUpdate" }}
     rollingUpdate:
       maxSurge: 1
       maxUnavailable: 0
+    {{- end }}
   selector:
     matchLabels:
-      {{- include "eyes.selector" (dict "root" . "component" "platform") | nindent 6 }}
+      {{- include "eyes.selector" (dict "root" $ "component" "platform") | nindent 6 }}
+{{- end }}
   template:
     metadata:
       labels:
-        {{- include "eyes.labels" . | nindent 8 }}
-        app.kubernetes.io/component: platform
+        {{- include "eyes.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $component }}
+        {{- if not $migrate }}
         {{- with (omit ($p.podLabels | default dict) "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "app.kubernetes.io/managed-by" "app.kubernetes.io/version" "helm.sh/chart") }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -376,10 +425,16 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- end }}
+      {{- end }}
     spec:
+      {{- if $migrate }}
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- else }}
       serviceAccountName: {{ $fullname }}-platform
       # The token is mounted only when the platform reads the cluster.
       automountServiceAccountToken: {{ $v.kubernetes.enabled }}
+      {{- end }}
       enableServiceLinks: false
       {{- with $v.image.pullSecrets }}
       imagePullSecrets:
@@ -389,8 +444,10 @@ spec:
       {{- end }}
       securityContext:
         {{- include "eyes.podSecurityContext" $p | nindent 8 }}
+      {{- if not $migrate }}
       topologySpreadConstraints:
-        {{- include "eyes.spread" (dict "root" . "component" "platform" "when" $p.spreadOverNodes) | nindent 8 }}
+        {{- include "eyes.spread" (dict "root" $ "component" "platform" "when" $p.spreadOverNodes) | nindent 8 }}
+      {{- end }}
       {{- with $p.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -408,7 +465,7 @@ spec:
       initContainers:
         # The JDK's roots and the organisation's in one store, made anew at every start in a volume of the pod.
         - name: truststore
-          image: {{ include "eyes.image" (dict "root" . "image" $p.image) }}
+          image: {{ include "eyes.image" (dict "root" $ "image" $p.image) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           command:
             - sh
@@ -453,22 +510,26 @@ spec:
               mountPath: /etc/eyes/truststore
       {{- end }}
       containers:
-        - name: platform
-          image: {{ include "eyes.image" (dict "root" . "image" $p.image) }}
+        - name: {{ $component }}
+          image: {{ include "eyes.image" (dict "root" $ "image" $p.image) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
+          {{- if $migrate }}
+          env:
+            {{- toYaml $migrationEnv | required "Cannot serialize the migration environment" | nindent 12 }}
+          {{- else }}
           ports:
             - name: http
               containerPort: 8080
               protocol: TCP
           env:
             {{- toYaml $env | required "Cannot serialize the platform environment" | nindent 12 }}
-          # Migrations run before the platform answers: Flyway holds a lock, so replicas starting together wait in turn.
+          # The platform only answers once database migrations finish.
           startupProbe:
             httpGet:
               path: /actuator/health/liveness
               port: http
             periodSeconds: 5
-            failureThreshold: 60
+            failureThreshold: {{ div $startup 5 }}
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
@@ -488,6 +549,7 @@ spec:
             preStop:
               sleep:
                 seconds: 5
+          {{- end }}
           resources:
             {{- toYaml $p.resources | nindent 12 }}
           securityContext:
@@ -495,7 +557,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if $v.license.secret.name }}
+            {{- if and (not $migrate) $v.license.secret.name }}
             - name: license
               mountPath: /etc/eyes/license
               readOnly: true
@@ -511,18 +573,18 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
-            {{- with $sourceMounts }}
-            {{- toYaml . | nindent 12 }}
+            {{- if and (not $migrate) $sourceMounts }}
+            {{- toYaml $sourceMounts | nindent 12 }}
             {{- end }}
       volumes:
-        {{- with $sourceVolumes }}
-        {{- toYaml . | nindent 8 }}
+        {{- if and (not $migrate) $sourceVolumes }}
+        {{- toYaml $sourceVolumes | nindent 8 }}
         {{- end }}
         - name: tmp
           emptyDir:
             medium: Memory
             sizeLimit: 64Mi
-        {{- if $v.license.secret.name }}
+        {{- if and (not $migrate) $v.license.secret.name }}
         # A mounted Secret, not a subPath: a renewed key reaches the pod, and the platform reads it again on its own.
         - name: license
           secret:
@@ -544,6 +606,7 @@ spec:
             sizeLimit: 4Mi
         {{- end }}
         {{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

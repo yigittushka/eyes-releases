@@ -8,7 +8,7 @@
 
 ## 0. Запуск через OCI-контейнер `eyes-scanner` (без установки бинарников на агент)
 
-Если образ `eyes-scanner:0.2.10` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
+Если образ `eyes-scanner:0.2.11` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
 
 ```bash
 # Публикация манифеста сервиса за стендом (автодетект .jar / .dll / go.mod / pyproject.toml):
@@ -16,7 +16,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.10 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.11 \
   publish --input /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
     --environment test1
@@ -26,7 +26,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.10 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.11 \
   publish-build \
     --jar /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
