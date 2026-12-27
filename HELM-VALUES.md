@@ -504,7 +504,7 @@ platform:
 Для существующей БД сначала сверьте [порядок обновления](#обновление).
 
 ```bash
-helm upgrade --install eyes ./eyes-0.2.15.tgz --namespace eyes --create-namespace \
+helm upgrade --install eyes ./eyes-0.2.16.tgz --namespace eyes --create-namespace \
   -f eyes-site.yaml -f images.values.yaml --wait
 ```
 

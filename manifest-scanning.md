@@ -286,7 +286,7 @@ docker run -d --name eyes-runner --restart unless-stopped \
 Включите `scanner.enabled` в существующем приложении Argo CD и пропустите ручной Deployment ниже.
 С `scanner.registrySecret` доступ автоматически выбирается по образу каждого задания. Файл `sources` не нужен.
 
-Для реестра с анонимным pull в версии 0.2.15 можно выбрать `scanner.sourcesSecret` и оставить
+Для реестра с анонимным pull в версии 0.2.16 можно выбрать `scanner.sourcesSecret` и оставить
 `scanner.registrySecret` пустым. В поле `sources` укажите разрешённые хосты с портом, если он есть в `image`.
 
 ```json
@@ -319,7 +319,7 @@ docker run -d --name eyes-runner --restart unless-stopped \
 | `SOURCE` | Хост, порт и полный путь из `image` в разрешённых источниках |
 | `IMAGE_MISSING`, `CONFIG_MISSING`, `LAYER_MISSING` | Есть ли в реестре образ и все его части по digest |
 | `JVM_INPUT_MISSING` | Команду запуска и размещение приложения в образе. Для образа без JVM нужен подходящий читатель |
-| `WEB_ASSETS_ONLY` | В итоговом образе обнаружены `index.html` и JS, вход для JVM не найден. Для TypeScript соберите манифест из исходников в CI через TypeScript Reader с `--service-kind frontend`. Если в образе есть JVM, укажите путь к JAR или classpath |
+| `WEB_ASSETS_ONLY` | В итоговом образе обнаружены `index.html` и JS, вход для JVM не найден. Для TypeScript соберите манифест из исходников в CI через [TypeScript Reader](#typescript-reader) с `--service-kind frontend`. Если в образе есть JVM, укажите путь к JAR или classpath |
 | `SCAN_SERVICE_MISMATCH`, `INVALID_MANIFEST`, `MANIFEST_TOO_LARGE` | Имя сервиса, формат и размер отправленного манифеста |
 
 Старый сканер передаёт общие коды `MISSING` и `INVALID`. Подробности появятся после новой попытки обновлённым сканером.
@@ -401,6 +401,31 @@ spec:
 ```
 
 *(Если в namespace включена `NetworkPolicy`, разрешите поду `eyes-runner` исходящий HTTPS до Ingress/консоли Eyes и до внутреннего OCI-реестра.)*
+
+### TypeScript Reader
+
+При `WEB_ASSETS_ONLY` запустите читатель в CI на исходниках той же версии фронтенда, из которой собран образ.
+Подготовьте Node.js 22 или новее и установите зависимости самого проекта. Укажите путь к его `tsconfig.json`,
+имя сервиса в Eyes и версию сборки.
+
+Если в поставке есть `readers/eyes-reader-typescript.tar.gz`, выполните команды из корня распакованной поставки.
+Компилятор входит в архив читателя. Установка через npm для него не требуется.
+
+```sh
+tar -xzf readers/eyes-reader-typescript.tar.gz
+./eyes-reader-typescript/eyes-reader-typescript scan \
+  --project /path/to/web/tsconfig.json --service checkout-web --version 1.2.3 \
+  --service-kind frontend --out checkout-web.eyes.json
+```
+
+В JVM-поставке используйте npm-пакет `readers/typescript/eyes-reader-typescript-*.tgz`. Для офлайн-установки
+заранее подготовьте npm-кэш с указанной в пакете версией `typescript`. В отдельном npm-проекте установите пакет
+командой `npm install --offline --ignore-scripts /path/to/readers/typescript/eyes-reader-typescript-*.tgz`.
+Вместо `./eyes-reader-typescript/eyes-reader-typescript` запустите `./node_modules/.bin/eyes-reader-typescript`
+с теми же аргументами.
+
+Команда `scan` создаёт локальный манифест. Перед публикацией проверьте в нём имя и версию сервиса и поле
+`service.kind` со значением `frontend`.
 
 ### Linux / VM (bare-metal systemd из архива)
 
