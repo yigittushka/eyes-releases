@@ -1,5 +1,5 @@
 {{- /*
-The platform goes out only where it reads from, and is reached only by the console and the peers named in values.
+The platform accepts console traffic and configured peers on 8080. Direct scanner traffic uses a separate port.
 The console is reached from outside and goes only to the platform.
 */ -}}
 {{- $v := .Values -}}
@@ -48,6 +48,15 @@ spec:
       ports:
         - port: 8080
           protocol: TCP
+    {{- if and $v.scanner.enabled $v.scanner.platformTlsSecret }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "eyes.selector" (dict "root" . "component" "scanner") | nindent 14 }}
+      ports:
+        - port: 8443
+          protocol: TCP
+    {{- end }}
   egress:
     {{- toYaml $platformEgress | nindent 4 }}
 {{- if $v.platform.migrationJob }}

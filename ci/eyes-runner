@@ -2,9 +2,10 @@
 """Eyes scanner worker. Only operator-configured origins are contacted. Python 3.11+, POSIX."""
 import argparse
 import base64
+import collections
 import concurrent.futures as futures
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import errno
 import fcntl
 import shutil
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from urllib import error, parse, request
 import uuid
@@ -38,8 +40,12 @@ MIB = 1024 * 1024
 CHUNK = 64 * 1024
 FREE_SLOT_RECHECK_SECONDS = 5
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+MAX_CACHED_IRRELEVANT_LAYERS = 4096
 REPO = re.compile(r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*")
-ACCEPT = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+INDEX_MEDIA_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json")
+IMAGE_MEDIA_TYPES = ("application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json")
+ACCEPT = ", ".join((*IMAGE_MEDIA_TYPES, *INDEX_MEDIA_TYPES))
+PLATFORM_SPEC = re.compile(r"[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9_]+)?")
 SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
 LAYOUTS = ("auto", "jar", "classpath")
 # Image labels that commonly carry the source of a build. A registry entry can replace each list.
@@ -64,7 +70,9 @@ VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]
 
 
 class Failure(Exception):
-    pass
+    def __init__(self, reason, detail=""):
+        super().__init__(reason)
+        self.detail = detail
 
 
 def limit_exceeded(what):
@@ -76,6 +84,31 @@ def limit_exceeded(what):
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+class WorkerResponse(http.client.HTTPResponse):
+    # CPython accepts EOF in place of the final empty line after a zero chunk.
+    # Keep its framing parser, but require a complete, bounded trailer section.
+    def _read_and_discard_trailer(self):
+        remaining = 64 * 1024
+        while True:
+            line = self.fp.readline(remaining + 1)
+            if len(line) > remaining:
+                raise http.client.LineTooLong("worker response trailers")
+            if not line.endswith(b"\r\n"):
+                raise http.client.IncompleteRead(b"")
+            if line == b"\r\n":
+                return
+            remaining -= len(line)
+
+
+class WorkerHandler(request.HTTPHandler, request.HTTPSHandler):
+    def do_open(self, http_class, req, **kwargs):
+        def connect(*args, **options):
+            connection = http_class(*args, **options)
+            connection.response_class = WorkerResponse
+            return connection
+        return super().do_open(connect, req, **kwargs)
 
 
 def origin(value):
@@ -91,12 +124,14 @@ def origin(value):
 
 def open_url(url, auth="", body=None, accept="application/json", timeout=40):
     headers = {"Accept": accept}
+    # Do not send credentials through redirects or implicitly selected proxies.
+    handlers = [request.ProxyHandler({}), NoRedirect()]
     if auth:
         headers["Authorization"] = auth
     if body is not None:
         headers["Content-Type"] = "application/json"
-    # Do not send credentials through redirects or implicitly selected proxies.
-    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+        handlers.append(WorkerHandler())
+    opener = request.build_opener(*handlers)
     return opener.open(request.Request(url, headers=headers, data=body), timeout=timeout)
 
 
@@ -114,8 +149,30 @@ def copy_checked(src, dst, size_limit, digest=None):
         raise Failure("INVALID")
 
 
+class LayerCache:
+    """Only the parent outlives one scan. Never share image paths or credentials between tasks."""
+
+    def __init__(self):
+        self.entries = collections.OrderedDict()
+        self.lock = threading.Lock()
+
+    def snapshot(self, cap):
+        with self.lock:
+            return [key for limit, key in self.entries if limit == cap]
+
+    def remember(self, cap, keys):
+        with self.lock:
+            for key in keys:
+                if re.fullmatch(r"[0-9a-f]{64}", key):
+                    self.entries[cap, key] = None
+                    self.entries.move_to_end((cap, key))
+            while len(self.entries) > MAX_CACHED_IRRELEVANT_LAYERS:
+                self.entries.popitem(last=False)
+
+
 @dataclass
 class ScanStats:
+    stage: str = "SOURCE"
     layers_total: int = 0
     layers_read: int = 0
     wire_bytes: int = 0
@@ -124,9 +181,11 @@ class ScanStats:
     files: int = 0
     layers_time: float = 0
     network_time: float = 0
+    known_layers: set = field(default_factory=set)
+    irrelevant_layers: list = field(default_factory=list)
 
     def summary(self, prepare_time, reader_time, manifest_bytes):
-        # Only numeric counters cross the child boundary. Never log image paths or registry credentials.
+        # Only numeric counters go to the log. Never log image paths or registry credentials.
         return (f"layers={self.layers_read}/{self.layers_total} wire_bytes={self.wire_bytes} "
                 f"expanded_bytes={self.expanded_bytes} selected_bytes={self.selected_bytes} files={self.files} "
                 f"metadata_ms={round(1000 * (prepare_time - self.layers_time))} "
@@ -231,13 +290,18 @@ def members(archive):
     raise Failure("INVALID")
 
 
-@contextlib.contextmanager
-def layer_archive(base, auth, layer, cap, stats):
+def layer_descriptor(layer, cap):
     sha = layer.get("digest", "") if isinstance(layer, dict) else ""
     size = layer.get("size") if isinstance(layer, dict) else None
     if (not isinstance(sha, str) or not DIGEST.fullmatch(sha) or type(size) is not int
             or not 0 < size <= cap or "urls" in layer):
         raise Failure("INVALID")
+    return sha, size
+
+
+@contextlib.contextmanager
+def layer_archive(base, auth, layer, cap, stats):
+    sha, size = layer_descriptor(layer, cap)
     start = time.monotonic()
     with contextlib.ExitStack() as stack:
         response = stack.enter_context(open_url(base + "/blobs/" + sha, auth, accept="application/octet-stream"))
@@ -266,7 +330,41 @@ def layer_archive(base, auth, layer, cap, stats):
     stats.expanded_bytes += cap * 4 - expanded.remaining
 
 
-def read_layer(archive, target, output, cap):
+class WebAssets:
+    """Bounded diagnostic for a missing JVM entry point. Only inspect names, upper layers first."""
+    roots = ("usr/share/nginx/html", "var/www/html", "app/dist", "app/build")
+    ancestors = {p for root in roots for p in PurePosixPath(root).parents}
+
+    def __init__(self):
+        self.hints = {}
+        self.hidden = set()
+        self.budget = 512 * 1024
+
+    def observe(self, item, path, masks):
+        if self.budget < 0 or 3 in self.hints.values():
+            return
+        whiteout = path.name.startswith(".wh.")
+        if path.name == ".wh..wh..opq":
+            path = path.parent
+        elif whiteout:
+            path = path.parent / path.name[4:]
+        name = str(path)
+        root = next((r for r in self.roots if name == r or name.startswith(r + "/")), None)
+        if not root and path not in self.ancestors:
+            return
+        index = root and name == root + "/index.html"
+        script = root and path.suffix in (".js", ".mjs")
+        if not whiteout and item.isreg() and item.size and (index or script):
+            if path not in self.hidden and not any(p in self.hidden for p in path.parents):
+                self.hints[root] = self.hints.get(root, 0) | (1 if index else 2)
+        # A whiteout only hides lower layers. A regular file also masks any lower directory.
+        if whiteout or not item.isdir() or index or script:
+            self.budget -= 64 + len(os.fsencode(path)) + 16 * len(path.parts)
+            if self.budget >= 0:
+                masks.add(path)
+
+
+def read_layer(archive, target, output, cap, web=None):
     """Read only the configured regular file. Never extract archive paths or execute image code."""
     wanted = PurePosixPath(target)
     if not wanted.parts or wanted.is_absolute() or ".." in wanted.parts:
@@ -277,7 +375,10 @@ def read_layer(archive, target, output, cap):
             hidden.add(part.parent / (".wh." + part.name))
             hidden.add(part.parent / ".wh..wh..opq")
     found = masked = False
+    masks = set()
     for item, path in members(archive):
+        if web is not None:
+            web.observe(item, path, masks)
         if path in hidden:
             masked = True
         if path in wanted.parents and not item.isdir():
@@ -292,6 +393,8 @@ def read_layer(archive, target, output, cap):
             found = True
     if masked and not found:
         raise Failure("MISSING")
+    if web is not None:
+        web.hidden.update(masks)
     return found
 
 
@@ -316,8 +419,18 @@ def image_reference(job):
 def source_for_image(config, registry, repo):
     """Resolve the exact repository of this pod or build within the operator's trust boundary."""
     src = config["registries"].get(registry)
-    if not src or not any(repo == path or repo.startswith(path + "/") for path in src["repositories"]):
-        raise Failure("SOURCE")
+    if not src and registry.isascii():
+        candidate = config["registries"].get(registry.lower())
+        if candidate and candidate.get("fromImage") is True:
+            src = candidate
+    if not src:
+        raise Failure("SOURCE", "REGISTRY_NOT_CONFIGURED")
+    if src.get("fromImage") is True:
+        # No credentials, redirects to a different registry, or URL supplied by
+        # a workload. The host is an exact operator-approved host:port.
+        return {"url": "https://" + registry.lower(), "repositories": [repo], "dockerAuth": True}
+    if not any(repo == path or repo.startswith(path + "/") for path in src["repositories"]):
+        raise Failure("SOURCE", "REPOSITORY_NOT_CONFIGURED")
     return src
 
 
@@ -527,16 +640,29 @@ class Tree:
         return (any(p in self.hidden for p in (path, *path.parents)) or any(p in self.opaque for p in path.parents)
                 or any(p in self.seen for p in path.parents))
 
+    def affects_roots(self, target):
+        return any(target == root or root in target.parents or target in root.parents for _, root in self.roots)
+
     def read(self, archive):
         hidden, opaque = set(), set()
+        relevant = False
         for item, path in members(archive):
             if path.name == ".wh..wh..opq":
+                if self.affects_roots(path.parent):
+                    relevant = True
                 self.remember(opaque, path.parent)
                 continue
             if path.name.startswith(".wh."):
-                self.remember(hidden, path.parent / path.name[4:])
+                erased = path.parent / path.name[4:]
+                if self.affects_roots(erased) or self.wanted(erased):
+                    relevant = True
+                self.remember(hidden, erased)
                 continue
-            if not path.parts or path in self.seen or self.masked(path):
+            if not path.parts:
+                continue
+            if not item.isdir() and (self.spans_root(path) or self.wanted(path)):
+                relevant = True
+            if path in self.seen or self.masked(path):
                 continue
             if item.isdir():
                 continue
@@ -557,6 +683,7 @@ class Tree:
             self.budget -= item.size
         self.hidden |= hidden
         self.opaque |= opaque
+        return relevant
 
     def inputs(self):
         """Directories of classes and library jars in classpath order. An unpacked Spring Boot or WAR layout inside a
@@ -652,11 +779,100 @@ def registry_manifest(base, repo, digest, auth, docker_auth):
             raise
         with err:
             challenge = (err.headers or {}).get("WWW-Authenticate", "")
-        auth = pull_token(base, repo, auth, challenge)
+        try:
+            auth = pull_token(base, repo, auth, challenge)
+        except error.HTTPError as token_error:
+            if token_error.code != 404:
+                raise
+            token_error.close()
+            raise Failure("MISSING", "TOKEN_ENDPOINT_MISSING") from None
         response = open_url(url, auth, accept=ACCEPT)
     with response, io.BytesIO() as buffer:
         copy_checked(response, buffer, 4 * MIB, digest)
         return buffer.getvalue(), auth
+
+
+def select_index_manifest(doc, requested_platform=None):
+    """Select an unambiguous runnable platform manifest from an OCI image index or Docker manifest list."""
+    entries = doc.get("manifests")
+    if doc.get("schemaVersion") != 2 or not isinstance(entries, list) or not entries or len(entries) > 64:
+        raise Failure("UNSUPPORTED")
+    platformed = []
+    unannotated = []
+    for item in entries:
+        if not isinstance(item, dict):
+            raise Failure("INVALID")
+        if item.get("artifactType"):
+            continue
+        annotations = item.get("annotations") if isinstance(item.get("annotations"), dict) else {}
+        if annotations.get("vnd.docker.reference.type") == "attestation-manifest":
+            continue
+        plat = item.get("platform") if isinstance(item.get("platform"), dict) else {}
+        os_name = plat.get("os", "")
+        arch = plat.get("architecture", "")
+        variant = plat.get("variant", "")
+        if (not all(isinstance(field, str) for field in (os_name, arch, variant))
+                or bool(os_name) != bool(arch) or (variant and not os_name)):
+            raise Failure("INVALID")
+        if os_name == "unknown" or arch == "unknown":
+            continue
+        child_digest = item.get("digest", "")
+        if not isinstance(child_digest, str) or not DIGEST.fullmatch(child_digest):
+            raise Failure("INVALID")
+        media = item.get("mediaType", "")
+        if media and media not in IMAGE_MEDIA_TYPES:
+            continue
+        if os_name and arch:
+            coords = f"{os_name}/{arch}/{variant}".rstrip("/")
+            platformed.append((child_digest, coords, f"{os_name}/{arch}"))
+        elif not os_name and not arch:
+            unannotated.append((child_digest, "", ""))
+    runnable = platformed if platformed else unannotated
+    if not runnable:
+        raise Failure("UNSUPPORTED")
+    if requested_platform:
+        wanted = requested_platform.strip().lower()
+        exact = list(dict.fromkeys(d for d, full, short in runnable if full.lower() == wanted or short.lower() == wanted))
+        if len(exact) == 1:
+            return exact[0]
+        raise Failure("UNSUPPORTED", "MULTI_PLATFORM_IMAGE" if exact else "PLATFORM_NOT_FOUND")
+    unique_digests = list(dict.fromkeys(d for d, _, _ in runnable))
+    if len(unique_digests) == 1:
+        return unique_digests[0]
+    raise Failure("UNSUPPORTED", "MULTI_PLATFORM_IMAGE")
+
+
+def image_document(raw):
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        raise Failure("INVALID") from None
+    if not isinstance(value, dict):
+        raise Failure("INVALID")
+    return value
+
+
+def resolve_registry_image(url, repo, digest, credentials, docker_auth, platform):
+    """Resolve an index and child on the same route. A missing child may exist on the next mirror."""
+    manifest, auth = registry_manifest(url, repo, digest, credentials, docker_auth)
+    doc = image_document(manifest)
+    if (doc.get("mediaType") in INDEX_MEDIA_TYPES
+            or (not doc.get("layers") and isinstance(doc.get("manifests"), list))):
+        child = select_index_manifest(doc, platform)
+        try:
+            manifest, auth = registry_manifest(url, repo, child, auth, False)
+        except error.HTTPError as err:
+            if err.code != 401 or not docker_auth:
+                raise
+            err.close()
+            manifest, auth = registry_manifest(url, repo, child, credentials, True)
+        doc = image_document(manifest)
+        if doc.get("artifactType") or doc.get("mediaType", IMAGE_MEDIA_TYPES[0]) not in IMAGE_MEDIA_TYPES:
+            raise Failure("UNSUPPORTED")
+    layers = doc.get("layers")
+    if doc.get("schemaVersion") != 2 or not isinstance(layers, list) or not 0 < len(layers) <= 128:
+        raise Failure("UNSUPPORTED")
+    return doc, auth
 
 
 def artifact(job, config, work, stats=None):
@@ -672,21 +888,23 @@ def artifact(job, config, work, stats=None):
     result = {"jar": None, "classes": [], "libraries": [], "labels": {}, "tag": tag, "digest": digest}
     # Optional operator-maintained Artifactory layout. Fail closed on an inconsistent binding.
     if "artifacts" in src:
+        stats.stage = "ARTIFACT"
         auth = src.get("authorization", "")
         base = origin(src["artifacts"]) + "/" + repo + "/" + digest[7:]
         with open_url(base + "/artifact.json", auth) as response:
-            record = json.loads(response.read(65537))
+            record = image_document(response.read(65537))
         if (record.get("imageDigest") != digest or record.get("service") != job["service"]
-                or not DIGEST.fullmatch(record.get("jarDigest", ""))):
+                or not isinstance(record.get("jarDigest"), str) or not DIGEST.fullmatch(record["jarDigest"])):
             raise Failure("INVALID")
         with open_url(base + "/app.jar", auth) as response, out.open("xb") as dst:
             copy_checked(response, dst, selected, record["jarDigest"])
         stats.selected_bytes, stats.files = out.stat().st_size, 1
         return {**result, "jar": out}
-    manifest = base = auth = None
-    for origin_url, auth in registry_bases(src, tag):
+    stats.stage = "IMAGE"
+    for origin_url, candidate_auth in registry_bases(src, tag):
         try:
-            manifest, auth = registry_manifest(origin_url, repo, digest, auth, src.get("dockerAuth", False))
+            doc, auth = resolve_registry_image(origin_url, repo, digest, candidate_auth, src.get("dockerAuth", False),
+                                               src.get("platform") or config.get("platform"))
         except error.HTTPError as err:
             if err.code == 404:
                 err.close()
@@ -694,18 +912,20 @@ def artifact(job, config, work, stats=None):
             raise
         base = origin_url + "/v2/" + repo
         break
-    if manifest is None:
-        raise Failure("MISSING")
-    doc = json.loads(manifest)
-    if doc.get("schemaVersion") != 2 or not doc.get("layers") or len(doc["layers"]) > 128:
-        raise Failure("UNSUPPORTED")
+    else:
+        raise Failure("MISSING", "IMAGE_MISSING")
     image_config = {}
     reference = doc.get("config")
-    if isinstance(reference, dict) and DIGEST.fullmatch(reference.get("digest", "")):
+    if reference is not None:
+        if (not isinstance(reference, dict) or not isinstance(reference.get("digest"), str)
+                or not DIGEST.fullmatch(reference["digest"])):
+            raise Failure("INVALID")
+        stats.stage = "CONFIG"
         buffer = io.BytesIO()
         with open_url(base + "/blobs/" + reference["digest"], auth, accept="application/octet-stream") as response:
             copy_checked(response, buffer, 4 * MIB, reference["digest"])
-        image_config = json.loads(buffer.getvalue())
+        image_config = image_document(buffer.getvalue())
+    stats.stage = "LAYOUT"
     plan = launch(image_config)
     names = {kind: src.get("labels", {}).get(kind, defaults) for kind, defaults in LABELS.items()}
     result["labels"] = {kind: value for kind in LABELS if (value := label(plan["labels"], names[kind], kind))}
@@ -728,19 +948,34 @@ def artifact(job, config, work, stats=None):
     else:
         target = "app/service.jar"
 
+    stats.stage = "LAYER"
     stats.layers_total = len(doc["layers"])
     if target is not None:
+        web = WebAssets() if layout == "auto" and not explicit and not plan["jar"] else None
         for layer in reversed(doc["layers"]):
             with layer_archive(base, auth, layer, cap, stats) as archive:
-                found = read_layer(archive, target, out, selected)
+                found = read_layer(archive, target, out, selected, web)
             if found:
                 stats.selected_bytes, stats.files = out.stat().st_size, 1
                 return {**result, "jar": out}
-        raise Failure("MISSING")
+        if web is not None and 3 in web.hints.values():
+            raise Failure("UNSUPPORTED", "WEB_ASSETS_ONLY")
+        raise Failure("MISSING", "JVM_INPUT_MISSING")
     tree = Tree(roots, work / "image", selected)
+    # Resolved roots are known only after reading the image config. Use fixed-size keys
+    # for IPC, and validate this image's descriptor even when the layer was seen before.
+    scope = hashlib.sha256(json.dumps(roots, default=str).encode()).digest()
     for layer in reversed(doc["layers"]):
-        with layer_archive(base, auth, layer, cap, stats) as archive:
-            tree.read(archive)
+        digest, size = layer_descriptor(layer, cap)
+        key = hashlib.sha256(scope + f"{digest}:{size}".encode()).hexdigest()
+        if key not in stats.known_layers:
+            with layer_archive(base, auth, layer, cap, stats) as archive:
+                relevant = tree.read(archive)
+            if relevant:
+                continue
+            # Only after layer_archive has verified the entire stream, including the tail.
+            stats.known_layers.add(key)
+        stats.irrelevant_layers.append(key)  # Hits also refresh the parent's LRU order.
     stats.selected_bytes, stats.files = selected - tree.budget, len(tree.seen)
     directories, libraries = tree.inputs()
     if any(p.is_file() for directory in directories for p in directory.rglob("*.class")):
@@ -748,7 +983,7 @@ def artifact(job, config, work, stats=None):
     # Classes packed as a jar on the classpath (-cp app.jar:lib/* Main): the first named jar is the application.
     named = next((tree.dest.joinpath(*root.parts) for kind, root in roots if kind == "jar"), None)
     if named is None or not named.is_file():
-        raise Failure("MISSING")
+        raise Failure("MISSING", "JVM_INPUT_MISSING")
     return {**result, "jar": named, "resources": directories, "libraries": [p for p in libraries if p != named]}
 
 
@@ -759,17 +994,26 @@ def jar_version(path):
             info = archive.getinfo("META-INF/MANIFEST.MF")
             if info.file_size > MIB:
                 return None
-            text = archive.read(info).decode("utf-8", "replace")
+            data = archive.read(info)
     except (KeyError, OSError, zipfile.BadZipFile):
         return None
     # Match JarFile.getManifest().getMainAttributes() in the JVM reader. Per-entry
     # versions can describe dependencies and must not suppress the image fallback.
-    for line in re.sub(r"(?:\r\n|\r|\n) ", "", text).splitlines():
+    # JarOutputStream folds at byte boundaries, even inside UTF-8 sequences.
+    for line in re.sub(rb"(?:\r\n|\r|\n) ", b"", data).splitlines():
         if not line:
             break
-        if line.lower().startswith("implementation-version:"):
-            return line.partition(":")[2].strip() or None
+        if line.lower().startswith(b"implementation-version:"):
+            # JarFile consumes one separator space. Every other space counts toward the version limit.
+            version = line.partition(b":")[2].removeprefix(b" ").decode("utf-8", "replace")
+            return None if not version or version.isspace() else version
     return None
+
+
+def validate_service_version(version):
+    # Match ManifestIntake's Java String.length(), also for non-BMP jar metadata.
+    if not isinstance(version, str) or len(version.encode("utf-16-le")) // 2 > 100:
+        raise Failure("INVALID", "INVALID_MANIFEST")
 
 
 def reader_arguments(job, found, result):
@@ -785,9 +1029,12 @@ def reader_arguments(job, found, result):
         args += ["--resources", str(directory)]
     if found["libraries"]:
         args += ["--classpath", ":".join(str(p) for p in found["libraries"])]
-    if not found["jar"] or not jar_version(found["jar"]):
+    version = jar_version(found["jar"]) if found["jar"] else None
+    if not version:
         tag = found["tag"] if LABEL_VALUE["version"].fullmatch(found["tag"] or "") else None
-        args += ["--version", labels.get("version") or tag or "sha256-" + found["digest"][7:19]]
+        version = labels.get("version") or tag or "sha256-" + found["digest"][7:19]
+        args += ["--version", version]
+    validate_service_version(version)
     if labels.get("commit"):
         args += ["--commit", labels["commit"]]
     if labels.get("repository"):
@@ -815,13 +1062,14 @@ def input_memory_limit(enabled):
         resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
 
 
-def scan(job, config, work, lock=None):
-    stats = ScanStats()
+def scan(job, config, work, lock=None, stats=None):
+    stats = stats or ScanStats()
     started = time.monotonic()
     reader = Path(config.get("reader", str(Path(__file__).resolve().with_name("eyes-reader-jvm")))).resolve()
     result = work / "manifest.json"
     with input_memory_limit(config.get("requireTmpfs")):
         found = artifact(job, config, work, stats)
+        stats.stage = "READER"
         prepared = time.monotonic()
         args = reader_arguments(job, found, result)
     # Native Image does not process the JVM launcher's JAVA_OPTS.
@@ -832,21 +1080,30 @@ def scan(job, config, work, lock=None):
     subprocess.run([str(reader), *args],
                    env=env, cwd=work, check=True, pass_fds=() if lock is None else (lock,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
-    if result.stat().st_size > 4 * MIB or json.loads(result.read_bytes())["service"]["name"] != job["service"]:
+    if result.stat().st_size > 4 * MIB:
         raise Failure("INVALID")
+    service = json.loads(result.read_bytes())["service"]
+    if service["name"] != job["service"]:
+        raise Failure("INVALID")
+    validate_service_version(service.get("version", ""))
     return stats.summary(prepared - started, time.monotonic() - prepared, result.stat().st_size)
 
 
 def scan_child():
     payload = json.load(sys.stdin)
+    stats = ScanStats(known_layers=set(payload.get("knownLayers", [])))
     try:
-        return "OK " + scan(payload["job"], payload["config"], Path.cwd(), payload.get("lock"))
+        summary = scan(payload["job"], payload["config"], Path.cwd(), payload.get("lock"), stats)
+        return "OK " + summary + "\n" + " ".join(stats.irrelevant_layers)
     except Failure as err:
-        return str(err)
+        detail = err.detail or ("JVM_INPUT_MISSING" if str(err) == "MISSING" and stats.stage == "LAYER" else "")
+        return str(err) + (" stage=" + stats.stage + (" detail=" + detail if detail else ""))
     except error.HTTPError as err:
-        return {401:"DENIED", 403:"DENIED", 404:"MISSING", 429:"RATE_LIMIT"}.get(err.code, "NETWORK")
+        reason = {401:"DENIED", 403:"DENIED", 404:"MISSING", 429:"RATE_LIMIT"}.get(err.code, "NETWORK")
+        detail = " detail=" + stats.stage + "_MISSING" if err.code == 404 else ""
+        return f"{reason} stage={stats.stage} http={err.code}{detail}"
     except (ValueError, KeyError, TypeError, tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError):
-        return "INVALID"
+        return "INVALID stage=" + stats.stage
     except (FileNotFoundError, PermissionError, subprocess.CalledProcessError):
         return "SCANNER"
     except MemoryError:
@@ -1057,9 +1314,20 @@ def validate_sources(config):
         raise ConfigurationError("sources.registries must list at least one registry")
     if type(config.get("maxMiB", 512)) is not int or config.get("maxMiB", 512) <= 0:
         raise ConfigurationError("sources.maxMiB must be a positive integer")
+    if "platform" in config and (not isinstance(config["platform"], str) or not PLATFORM_SPEC.fullmatch(config["platform"])):
+        raise ConfigurationError("platform must look like linux/amd64 or linux/arm64/v8")
     for name, src in config["registries"].items():
         if not isinstance(src, dict) or not name or "/" in name:
             raise ConfigurationError("sources.registries keys must match image hosts, including port")
+        if "fromImage" in src:
+            try:
+                if (src.get("fromImage") is not True or len(src) != 1
+                        or docker_key(name) != (name, "")):
+                    raise ValueError()
+            except ValueError:
+                raise ConfigurationError("fromImage requires an exact lowercase registry host[:port] "
+                                         "and no credentials, repositories or alternate routes") from None
+            continue
         repos = src.get("repositories")
         if not isinstance(repos, list) or not repos or not all(isinstance(r, str) and REPO.fullmatch(r) for r in repos):
             raise ConfigurationError("repositories must be a nonempty array of repository paths")
@@ -1077,6 +1345,8 @@ def validate_sources(config):
         for target in [src.get("jarPath", "app/service.jar"), *paths.values()]:
             if not isinstance(target, str) or any(part in ("", ".", "..") for part in target.split("/")):
                 raise ConfigurationError("use relative JAR paths like app/service.jar in jarPath and paths")
+        if "platform" in src and (not isinstance(src["platform"], str) or not PLATFORM_SPEC.fullmatch(src["platform"])):
+            raise ConfigurationError("platform must look like linux/amd64 or linux/arm64/v8")
         if src.get("layout", "auto") not in LAYOUTS:
             raise ConfigurationError("layout must be auto, jar or classpath")
         declared = src.get("classpath")
@@ -1132,7 +1402,8 @@ def load_settings():
         config = {"registryConfig": path}
     else:
         try:
-            config = json.loads(Path(os.getenv("EYES_SOURCE_CREDENTIALS", creds / "sources")).read_text())
+            config = json.loads(Path(os.getenv("EYES_SOURCE_CREDENTIALS", creds / "sources")).read_text(),
+                                object_pairs_hook=unique_fields)
         except (OSError, ValueError):
             raise ConfigurationError("check the sources JSON file and EYES_SOURCE_CREDENTIALS") from None
         validate_sources(config)
@@ -1141,6 +1412,11 @@ def load_settings():
         if not re.fullmatch(r"[1-9][0-9]{0,3}", value):
             raise ConfigurationError("EYES_MAX_ARTIFACT_MIB must be a positive integer up to 9999")
         config["maxArtifactMiB"] = int(value)
+    if "EYES_IMAGE_PLATFORM" in os.environ and os.environ["EYES_IMAGE_PLATFORM"].strip():
+        plat = os.environ["EYES_IMAGE_PLATFORM"].strip()
+        if not PLATFORM_SPEC.fullmatch(plat):
+            raise ConfigurationError("EYES_IMAGE_PLATFORM must look like linux/amd64 or linux/arm64/v8")
+        config.setdefault("platform", plat)
     memory = os.getenv("EYES_REQUIRE_TMPFS", "0")
     if memory not in ("0", "1"):
         raise ConfigurationError("EYES_REQUIRE_TMPFS must be 0 or 1")
@@ -1166,19 +1442,39 @@ def load_settings():
     return config, "Bearer " + token, base + "/api/platform/scans/worker/"
 
 
+def publication_problem(response):
+    # Never copy an untrusted response, field value, URL or validation message into logs.
+    if response.code == 413:
+        return "MANIFEST_TOO_LARGE"
+    try:
+        body = json.loads(response.read(4096))
+        if isinstance(body, dict) and body.get("code") in ("INVALID_MANIFEST", "UNSUPPORTED_SCHEMA",
+                                                          "SCAN_SERVICE_MISMATCH", "MANIFEST_TOO_LARGE"):
+            return body["code"]
+    except (OSError, ValueError, http.client.HTTPException, RecursionError):
+        pass
+    return "PUBLISH_REJECTED"
+
+
 class Runner:
     def __init__(self, args):
         self.config, self.auth, self.base = load_settings()
         self.vm = args.mode == "listen"
         self.once = args.once
         self.parallel = args.parallel
+        self.layer_cache = LayerCache()
         self.identity = dict(dispatch=args.dispatch_id or "", owner=str(uuid.uuid4()))
         self.stop = False
         self.retry_delay = 5
 
     def post(self, action, body=b"", **query):
         with open_url(self.base + action + "?" + parse.urlencode(query), self.auth, body) as response:
-            raw = response.read(16384)
+            raw = response.read(16385)
+            if len(raw) > 16384:
+                raise ValueError("Oversized Eyes response")
+            # Bounded reads detect broken chunks but may silently stop before Content-Length.
+            if response.length:
+                raise http.client.IncompleteRead(raw, response.length)
             value = json.loads(raw) if raw else {}
             if not isinstance(value, dict):
                 raise ValueError("Invalid Eyes response")
@@ -1194,7 +1490,8 @@ class Runner:
         except Failure as err:
             self.post("fail", lease=lease, reason=str(err))
             if str(err) == "SOURCE":
-                print(job["service"], job["imageDigest"][:19], "SOURCE", flush=True)
+                print(job["service"], job["imageDigest"][:19], "SOURCE", "stage=SOURCE",
+                      "detail=" + (err.detail or "CHECK_IMAGE_AND_CREDENTIALS"), flush=True)
             return False
         with workspace(self.config.get("workDir")) as (tmp, lock):
             # Separate process group: one hard deadline for download, unpacking and the scanner.
@@ -1202,13 +1499,18 @@ class Runner:
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
                                     env={k: os.environ[k] for k in ("PATH", "JAVA_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR")
                                          if k in os.environ})
-            payload = json.dumps({"job":job, "config":config, "lock":lock}).encode()
+            cap = config.get("maxMiB", 512) * MIB
+            payload = json.dumps({"job": job, "config": config, "lock": lock,
+                                  "knownLayers": self.layer_cache.snapshot(cap)}).encode()
             result, stats = "TIMEOUT", ""
             try:
                 while (remaining := deadline-time.monotonic()) > 0:
                     try:
                         answer, _ = proc.communicate(payload, timeout=min(15, remaining))
-                        result, _, stats = (answer.decode().strip() if proc.returncode == 0 else "SCANNER").partition(" ")
+                        status, _, layers = (answer.decode() if proc.returncode == 0 else "SCANNER").partition("\n")
+                        result, _, stats = status.partition(" ")
+                        if result == "OK":
+                            self.layer_cache.remember(cap, layers.split())
                         break
                     except subprocess.TimeoutExpired:
                         payload = None
@@ -1223,14 +1525,19 @@ class Runner:
                     proc.wait()
             publishing = time.monotonic()
             if result != "OK":
-                self.post("fail", lease=lease, reason=result)
+                # Older platforms ignore the extra parameter and keep the broad reason.
+                detail = re.search(r"(?:^| )detail=([A-Z_]{1,40})(?: |$)", stats)
+                self.post("fail", lease=lease, reason=result, **({"detail": detail[1]} if detail else {}))
             else:
                 try:
                     self.post("complete", (Path(tmp)/"manifest.json").read_bytes(), lease=lease)
                 except error.HTTPError as err:
                     if err.code not in (400, 413, 422):
                         raise
-                    self.post("fail", lease=lease, reason="INVALID")
+                    with err:
+                        detail = publication_problem(err)
+                    stats += f" stage=PUBLISH http={err.code} detail={detail}"
+                    self.post("fail", lease=lease, reason="INVALID", detail=detail)
                     result = "INVALID"
             published = time.monotonic()
         finished = time.monotonic()
@@ -1248,13 +1555,18 @@ class Runner:
                 recover_workspaces(self.config.get("workDir"))
                 next_cleanup = time.monotonic() + 60
             if len(active) < self.parallel:
+                wait_seconds = 20 if self.vm and not self.once and not active else 0
+                claim_started = time.monotonic()
                 response = self.post("claim", executor="VM" if self.vm else "JENKINS", **self.identity,
-                                     waitSeconds=20 if self.vm and not self.once and not active else 0)
+                                     waitSeconds=wait_seconds)
                 if job := response.get("task"):
                     active.add(pool.submit(self.process, job))
                     continue
                 if not active:
                     if self.vm and not self.once:
+                        elapsed = time.monotonic() - claim_started
+                        if wait_seconds > 0 and elapsed < 1.0 and not self.stop:
+                            time.sleep(min(2.0, 1.0 - elapsed))
                         continue
                     if not self.vm:
                         self.post("drained", **self.identity)
@@ -1286,7 +1598,7 @@ class Runner:
                 with futures.ThreadPoolExecutor(max_workers=self.parallel) as pool:
                     success = self.drain(pool)
                 return 0 if success or self.vm and not self.once else 1
-            except (OSError, ValueError, error.URLError) as err:
+            except (OSError, ValueError, error.URLError, http.client.HTTPException) as err:
                 code = getattr(err, "code", type(err).__name__)
                 hint = {401: "check runner token", 403: "check runner token", 404: "check EYES_PLATFORM_URL",
                         409: "check dispatch ID and agent wait time"}.get(code, "check Eyes connectivity and CA")
@@ -1338,7 +1650,7 @@ def main():
     parser.add_argument("mode", choices=["listen", "drain", "doctor"], help="doctor checks local settings without taking tasks")
     parser.add_argument("--dispatch-id")
     parser.add_argument("--once", action="store_true", help="listen only: process real available tasks then exit")
-    parser.add_argument("--parallel", type=int, choices=[1,2,4], default=1 if os.getenv("EYES_REQUIRE_TMPFS") == "1" else 4,
+    parser.add_argument("--parallel", type=int, choices=[1, 2, 4, 8, 16], default=1 if os.getenv("EYES_REQUIRE_TMPFS") == "1" else 4,
                         help="local ceiling; Eyes defaults to 2")
     args = parser.parse_args()
     if args.mode == "drain" and not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", args.dispatch_id or ""):

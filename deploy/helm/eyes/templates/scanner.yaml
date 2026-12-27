@@ -28,7 +28,11 @@ env:
   - name: EYES_MAX_ARTIFACT_MIB
     value: {{ .scanner.maxArtifactMiB | quote }}
   - name: EYES_PLATFORM_URL
-    value: {{ .scanner.platformUrl | quote }}
+    value: {{ .url | quote }}
+  {{- with .scanner.imagePlatform }}
+  - name: EYES_IMAGE_PLATFORM
+    value: {{ . | quote }}
+  {{- end }}
   {{- if .scanner.registrySecret }}
   - name: EYES_REGISTRY_CONFIG
     value: /etc/eyes/registry/config.json
@@ -50,7 +54,7 @@ volumeMounts:
     subPath: sources
     readOnly: true
   {{- end }}
-  {{- if .ca }}
+  {{- if or .ca .scanner.platformCaConfigMap }}
   - name: ca
     mountPath: /etc/eyes/ca
     readOnly: true
@@ -59,8 +63,13 @@ volumeMounts:
 
 {{- $r := .Values.scanner | default dict -}}
 {{- if $r.enabled -}}
-{{- $base := trimAll "/" (required "scanner.platformUrl must be the HTTPS base URL from Eyes" $r.platformUrl) -}}
-{{- if or (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" $base)) (hasSuffix "/api/platform" $base) -}}
+{{- $base := $r.platformUrl | default "" -}}
+{{- if $r.platformTlsSecret -}}
+{{- if $base -}}{{- fail "Choose either scanner.platformTlsSecret or scanner.platformUrl" -}}{{- end -}}
+{{- $base = printf "https://%s:8443" (include "eyes.workerHost" .) -}}
+{{- else if $r.platformCaConfigMap -}}
+{{- fail "scanner.platformCaConfigMap requires scanner.platformTlsSecret" -}}
+{{- else if or (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" $base)) (hasSuffix "/api/platform" (trimAll "/" $base)) -}}
 {{- fail "Set scanner.platformUrl to the HTTPS base URL from Eyes without /api/platform" -}}
 {{- end -}}
 {{- if ne (len (compact (list $r.registrySecret $r.sourcesSecret))) 1 -}}
@@ -84,7 +93,7 @@ volumeMounts:
 {{- if and (not $ca) .Values.trust.certificates -}}
 {{- $ca = printf "%s-trust" $fullname -}}
 {{- end -}}
-{{- $ctx := dict "root" . "scanner" $r "user" $user "ca" $ca -}}
+{{- $ctx := dict "root" . "scanner" $r "user" $user "ca" $ca "url" $base -}}
 {{- $container := include "eyes.scanner.worker" $ctx -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -102,10 +111,18 @@ metadata:
   labels:
     {{- include "eyes.labels" . | nindent 4 }}
     app.kubernetes.io/component: scanner
+{{- $scannerReplicas := int ($r.replicas | default 1) }}
 spec:
-  replicas: 1
+  replicas: {{ $scannerReplicas }}
   strategy:
+    {{- if gt $scannerReplicas 1 }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- else }}
     type: Recreate
+    {{- end }}
   revisionHistoryLimit: 2
   selector:
     matchLabels:
@@ -177,7 +194,20 @@ spec:
               - key: sources
                 path: sources
         {{- end }}
-        {{- if $ca }}
+        {{- if $r.platformCaConfigMap }}
+        - name: ca
+          projected:
+            sources:
+              {{- if $ca }}
+              - configMap:
+                  name: {{ $ca | quote }}
+              {{- end }}
+              - configMap:
+                  name: {{ $r.platformCaConfigMap | quote }}
+                  items:
+                    - key: ca.crt
+                      path: worker-ca.crt
+        {{- else if $ca }}
         - name: ca
           configMap:
             name: {{ $ca | quote }}
@@ -216,6 +246,15 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
+    {{- if $r.platformTlsSecret }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "eyes.selector" (dict "root" . "component" "platform") | nindent 14 }}
+      ports:
+        - port: 8443
+          protocol: TCP
+    {{- end }}
     {{- with $r.egress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

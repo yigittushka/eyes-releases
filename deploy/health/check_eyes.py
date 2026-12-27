@@ -13,6 +13,21 @@ WATCH = re.compile(r"^eyes_platform_watch_success_timestamp_seconds(?:\{.*\})?\s
 MAX_BYTES = 8 * 1024 * 1024
 
 
+class ProbeResponse(http.client.HTTPResponse):
+    # CPython otherwise treats EOF in trailers as a complete chunked response.
+    # Keep its chunk parser, but require the terminating empty line and cap the trailer section.
+    def _read_and_discard_trailer(self):
+        remaining = 64 * 1024
+        while remaining:
+            line = self.fp.readline(remaining + 1)
+            if len(line) > remaining or not line.endswith(b"\r\n"):
+                raise ValueError("invalid or incomplete HTTP trailers")
+            if line == b"\r\n":
+                return
+            remaining -= len(line)
+        raise ValueError("response trailers too large")
+
+
 def read(base, path, timeout):
     target = urlsplit(base)
     if (target.scheme not in ("http", "https") or not target.hostname or
@@ -20,14 +35,22 @@ def read(base, path, timeout):
         raise ValueError("invalid service address")
     client = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
     conn = client(target.hostname, target.port, timeout=timeout)
+    conn.response_class = ProbeResponse
     try:
         conn.request("GET", target.path.rstrip("/") + path)
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError("unexpected HTTP status")
+        # A bounded read can return a short prefix on EOF without raising IncompleteRead.
+        # HTTPResponse validates chunk framing itself and updates length as it reads.
+        expected = response.length
+        if expected is not None and expected > MAX_BYTES:
+            raise ValueError("response too large")
         body = response.read(MAX_BYTES + 1)
         if len(body) > MAX_BYTES:
             raise ValueError("response too large")
+        if expected is not None and len(body) != expected:
+            raise ValueError("incomplete response")
         return body.decode("utf-8")
     finally:
         conn.close()

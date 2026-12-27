@@ -386,7 +386,15 @@ def publish(reader, directory, environment):
                 raise Failed("Eyes artifacts differ from the current build or checked destination.")
             exact.write_bytes(manifest)
         else:
-            scan_into(reader, exact, environment)
+            manifest = scan_into(reader, exact, environment)
+        if environment.get("EYES_BUILD_JDK"):
+            # Use the reader that produced the artifact, including scans run via eyes-scanner.
+            try:
+                producer = json.loads(manifest).get("reader", {}).get("name")
+            except (ValueError, AttributeError, RecursionError):
+                raise Failed("Invalid Eyes manifest.") from None
+            if producer == "eyes-reader-python":
+                raise Failed("The Python reader does not support --build-jdk. Unset EYES_BUILD_JDK.")
         exact.chmod(0o400)
         metadata = settings_label_args(environment)
         for option, variable in (("--image", "EYES_IMAGE"), ("--build-jdk", "EYES_BUILD_JDK"), ("--allow-http", "EYES_ALLOW_HTTP")):

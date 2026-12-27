@@ -24,6 +24,8 @@
           "properties": {
             "extraEnv": { "type": "array", "items": { "$ref": "#/definitions/envVar" } },
             "nativeImage": { "type": "boolean" },
+            "nativeMaxHeapFreeMiB": { "type": "integer", "minimum": 0, "maximum": 2048 },
+            "jvmReleaseIdleMemory": { "type": "boolean" },
             "migrationJob": { "type": "boolean" },
             "updateStrategy": { "enum": ["Auto", "Recreate", "RollingUpdate"] },
             "startupTimeoutSeconds": { "type": "integer", "minimum": 5, "multipleOf": 5, "maximum": 2147483645 },
@@ -48,7 +50,9 @@
             "updateStrategy": false,
             "startupTimeoutSeconds": false,
             "progressDeadlineSeconds": false,
-            "nativeImage": false
+            "nativeImage": false,
+            "nativeMaxHeapFreeMiB": false,
+            "jvmReleaseIdleMemory": false
           }
         }
       ]
@@ -58,7 +62,10 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
+        "imagePlatform": { "type": "string", "pattern": "^([a-z0-9_]+/[a-z0-9_]+(/[a-z0-9_]+)?)?$" },
         "platformUrl": { "type": "string", "pattern": "^(https://[^/@?#\\s]+(/[^?#\\s]*)?)?$" },
+        "platformTlsSecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
+        "platformCaConfigMap": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
         "image": { "$ref": "#/definitions/image" },
         "imageRegistry": { "$ref": "#/properties/image/properties/registry" },
         "architecture": { "enum": ["amd64", "arm64"] },
@@ -69,7 +76,8 @@
         "sourcesSecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
         "credentialsRevision": { "type": "string", "minLength": 1 },
         "caConfigMap": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
-        "parallel": { "type": "integer", "enum": [1, 2, 4] },
+        "replicas": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "parallel": { "type": "integer", "enum": [1, 2, 4, 8, 16] },
         "maxArtifactMiB": { "type": "integer", "minimum": 1, "maximum": 512 },
         "scratchSize": { "type": "string", "pattern": "^[1-9][0-9]{0,5}(Mi|Gi)$" },
         "resources": { "$ref": "#/definitions/resources" },
@@ -81,8 +89,17 @@
       }],
       "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
       "then": {
-        "required": ["platformUrl", "image", "architecture", "existingSecret", "credentialsRevision", "parallel", "maxArtifactMiB", "scratchSize", "resources", "egress"],
-        "properties": { "platformUrl": { "minLength": 1 } }
+        "required": ["image", "architecture", "existingSecret", "credentialsRevision", "parallel", "maxArtifactMiB", "scratchSize", "resources", "egress"],
+        "oneOf": [
+          {
+            "required": ["platformUrl"],
+            "properties": { "platformUrl": { "minLength": 1 }, "platformTlsSecret": { "const": "" }, "platformCaConfigMap": { "const": "" } }
+          },
+          {
+            "required": ["platformTlsSecret"],
+            "properties": { "platformTlsSecret": { "minLength": 1 }, "platformUrl": { "const": "" } }
+          }
+        ]
       }
     },
     "database": {
@@ -215,6 +232,7 @@
             "pattern": "^[^=,;\\s\u0000-\u001f\u007f-\u009f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+(,[^=,;\\s\u0000-\u001f\u007f-\u009f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+)*$"
           }
         },
+        "webhookSecret": { "$ref": "#/definitions/secretRef" },
         "requirePodRevision": { "type": "boolean" },
         "teamsApplication": { "type": "string", "minLength": 1 },
         "teamsFile": { "type": "string", "minLength": 1 }
@@ -716,7 +734,8 @@
             "type": "object", "additionalProperties": false, "required": ["id", "prefix"],
             "properties": {
               "id": { "$ref": "#/definitions/catalogId" },
-              "prefix": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9:._/-]{0,63}$" }
+              "prefix": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9:._/-]{0,63}$" },
+              "pairedStand": { "type": "string", "pattern": "^test[1-9][0-9]{0,59}$" }
             }
           }
         },
@@ -828,6 +847,10 @@
         },
         "describeAcls": {
           "type": "boolean"
+        },
+        "topicSuffix": {
+          "type": "string",
+          "enum": ["", "{stand}", ".{stand}", "_{stand}", "-{stand}", "{stand:1}", ".{stand:1}", "_{stand:1}", "-{stand:1}"]
         },
         "topicPrefixes": {
           "type": "array",
@@ -1366,6 +1389,8 @@
         "spreadOverNodes": { "enum": ["ScheduleAnyway", "DoNotSchedule"] },
         "extraEnv": true,
         "nativeImage": true,
+        "nativeMaxHeapFreeMiB": true,
+        "jvmReleaseIdleMemory": true,
         "migrationJob": true,
         "updateStrategy": true,
         "startupTimeoutSeconds": true,

@@ -39,6 +39,12 @@ platform:
   runAsGroup: 10001
   # True for the closed GraalVM Native Image in distroless (no sh/keytool; mounts /etc/eyes/ca directly).
   nativeImage: false
+  # Free memory retained by native Serial GC after collection. Zero uses the image default.
+  # Does not reduce the maximum heap or the pod's memory limit.
+  nativeMaxHeapFreeMiB: 32
+  # Java 21 HotSpot with G1. Return spare heap after bursts, at some additional GC cost.
+  # Applies to the JVM server only. The heap ceiling and pod limits stay unchanged.
+  jvmReleaseIdleMemory: false
   resources:
     requests:
       cpu: 500m
@@ -83,8 +89,15 @@ console:
 # One JVM scanner for all environments. Its pod has no Kubernetes API credentials.
 scanner:
   enabled: false
-  # HTTPS base from the console, typically https://eyes.example.org/platform
+  # Choose one route when enabled. For the console use https://eyes.example.org/platform.
   platformUrl: ""
+  # Optional platform of scanned images in OCI indexes, independent of the worker's own architecture.
+  imagePlatform: ""
+  # Direct HTTPS to the platform Service on 8443. The TLS Secret must cover <release>-platform.<namespace>.svc.
+  # Mount its key only in the platform pod. Leave platformUrl empty for this route.
+  platformTlsSecret: ""
+  # Optional additional public root for that listener (ConfigMap key ca.crt). Keeps the registry CA intact.
+  platformCaConfigMap: ""
   image:
     repository: eyes-scanner
     digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -108,6 +121,7 @@ scanner:
   credentialsRevision: "1"
   # Empty inherits the platform's corporate certificates from trust.
   caConfigMap: ""
+  replicas: 1
   parallel: 1
   # Per task, across all layers. The whole layer is never staged.
   maxArtifactMiB: 512
@@ -123,7 +137,7 @@ scanner:
       # Leave at least 768Mi per parallel task in addition to scratchSize.
       memory: 1536Mi
       ephemeral-storage: 128Mi
-  # In addition to DNS. Restrict destinations to the Eyes HTTPS endpoint and your artifact sources.
+  # In addition to DNS and the optional platform Service rule. Restrict to the registries and any external Eyes URL.
   egress:
     - ports:
         - port: 443
@@ -211,6 +225,10 @@ auth:
 settings:
   # Hide unverified Config Server branch values when a running pod cannot report its revision.
   requirePodRevision: false
+  # Optional GitLab signing token for authenticated settings push notifications.
+  webhookSecret:
+    name: ""
+    key: signing-token
   url: ""
   username: ""
   passwordSecret:

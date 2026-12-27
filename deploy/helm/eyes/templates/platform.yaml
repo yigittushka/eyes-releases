@@ -13,6 +13,7 @@
 {{- fail "Set platform.progressDeadlineSeconds above platform.startupTimeoutSeconds to allow for image pulls and readiness" -}}
 {{- end -}}
 {{- $fullname := include "eyes.fullname" . -}}
+{{- $direct := and $v.scanner.enabled (not (empty $v.scanner.platformTlsSecret)) -}}
 {{- $trust := include "eyes.trust" . -}}
 {{- /* The platform's settings as variables; application.yml names each. A secret is only ever a reference. */ -}}
 {{- $env := list -}}
@@ -75,6 +76,9 @@
 {{- end -}}
 {{- if $v.settings.requirePodRevision -}}
 {{- $env = append $env (dict "name" "SETTINGS_REQUIRE_POD_REVISION" "value" "true") -}}
+{{- end -}}
+{{- with $v.settings.webhookSecret.name -}}
+{{- $env = append $env (dict "name" "SETTINGS_WEBHOOK_KEY" "valueFrom" (dict "secretKeyRef" (dict "name" . "key" $v.settings.webhookSecret.key))) -}}
 {{- end -}}
 {{- with $v.settings.url -}}{{- $env = append $env (dict "name" "SETTINGS_URL" "value" .) -}}{{- end -}}
 {{- with $v.settings.username -}}{{- $env = append $env (dict "name" "SETTINGS_USER" "value" .) -}}{{- end -}}
@@ -319,7 +323,12 @@
 {{- $runtimeEnv = append $runtimeEnv (dict "name" "EYES_TRUST_CA_DIR" "value" "/etc/eyes/ca") -}}
 {{- end -}}
 {{- else -}}
-{{- $runtimeEnv = append $runtimeEnv (dict "name" "JAVA_TOOL_OPTIONS" "value" "-XX:MaxRAMPercentage=70.0") -}}
+{{- $heap := "-XX:MaxRAMPercentage=70.0" -}}
+{{- $migrationEnv = append $migrationEnv (dict "name" "JAVA_TOOL_OPTIONS" "value" $heap) -}}
+{{- if $p.jvmReleaseIdleMemory -}}
+{{- $heap = join "\n" (list $heap "-XX:MinHeapFreeRatio=20" "-XX:MaxHeapFreeRatio=40" "-XX:G1PeriodicGCInterval=30000" "-XX:G1PeriodicGCSystemLoadThreshold=0") -}}
+{{- end -}}
+{{- $env = append $env (dict "name" "JAVA_TOOL_OPTIONS" "value" $heap) -}}
 {{- if $trust -}}
 {{- $runtimeEnv = append $runtimeEnv (dict "name" "JDK_JAVA_OPTIONS" "value" "-Djavax.net.ssl.trustStore=/etc/eyes/truststore/cacerts.p12 -Djavax.net.ssl.trustStoreType=PKCS12") -}}
 {{- end -}}
@@ -363,6 +372,7 @@
 {{- if $p.migrationJob -}}{{- $components = append $components "migration" -}}{{- end -}}
 {{- range $component := $components -}}
 {{- $migrate := eq $component "migration" -}}
+{{- $worker := and $direct (not $migrate) -}}
 {{- if $migrate }}
 ---
 apiVersion: batch/v1
@@ -416,8 +426,11 @@ spec:
         {{- with (omit ($p.podLabels | default dict) "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "app.kubernetes.io/managed-by" "app.kubernetes.io/version" "helm.sh/chart") }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- if or $v.trust.certificates $p.podAnnotations }}
+      {{- if or $v.trust.certificates $p.podAnnotations $worker }}
       annotations:
+        {{- if $worker }}
+        checksum/worker-tls: {{ include "eyes.workerConfig" $ | sha256sum }}
+        {{- end }}
         {{- if $v.trust.certificates }}
         checksum/trust: {{ $v.trust.certificates | sha256sum }}
         {{- end }}
@@ -432,8 +445,8 @@ spec:
       automountServiceAccountToken: false
       {{- else }}
       serviceAccountName: {{ $fullname }}-platform
-      # The token is mounted only when the platform reads the cluster.
-      automountServiceAccountToken: {{ $v.kubernetes.enabled }}
+      # With the TLS container, project credentials into the main container only.
+      automountServiceAccountToken: {{ and $v.kubernetes.enabled (not $worker) }}
       {{- end }}
       enableServiceLinks: false
       {{- with $v.image.pullSecrets }}
@@ -513,6 +526,10 @@ spec:
         - name: {{ $component }}
           image: {{ include "eyes.image" (dict "root" $ "image" $p.image) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
+          {{- if and (not $migrate) $p.nativeImage (gt (int64 $p.nativeMaxHeapFreeMiB) 0) }}
+          args:
+            - "-XX:MaxHeapFree={{ mul (int64 $p.nativeMaxHeapFreeMiB) 1048576 }}"
+          {{- end }}
           {{- if $migrate }}
           env:
             {{- toYaml $migrationEnv | required "Cannot serialize the migration environment" | nindent 12 }}
@@ -557,6 +574,11 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if and $worker $v.kubernetes.enabled }}
+            - name: platform-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- end }}
             {{- if and (not $migrate) $v.license.secret.name }}
             - name: license
               mountPath: /etc/eyes/license
@@ -576,7 +598,32 @@ spec:
             {{- if and (not $migrate) $sourceMounts }}
             {{- toYaml $sourceMounts | nindent 12 }}
             {{- end }}
+        {{- if $worker }}
+        {{- include "eyes.workerContainer" $ | nindent 8 }}
+        {{- end }}
       volumes:
+        {{- if $worker }}
+        {{- include "eyes.workerVolumes" $ | nindent 8 }}
+        {{- if $v.kubernetes.enabled }}
+        - name: platform-api
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- end }}
+        {{- end }}
         {{- if and (not $migrate) $sourceVolumes }}
         {{- toYaml $sourceVolumes | nindent 8 }}
         {{- end }}
@@ -624,6 +671,12 @@ spec:
       port: 8080
       targetPort: http
       protocol: TCP
+    {{- if $direct }}
+    - name: https-worker
+      port: 8443
+      targetPort: https-worker
+      protocol: TCP
+    {{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount

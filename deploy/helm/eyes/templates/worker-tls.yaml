@@ -1,0 +1,129 @@
+{{- /* The worker URL has no console prefix. The runner appends /api/platform/scans/worker itself. */ -}}
+{{- define "eyes.workerHost" -}}
+{{- printf "%s-platform.%s.svc" (include "eyes.fullname" .) .Release.Namespace -}}
+{{- end -}}
+
+{{- define "eyes.workerConfig" -}}
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log stderr crit;
+events { worker_connections 256; }
+http {
+    # Worker URLs include leases. Keep request lines out of logs.
+    access_log off;
+    server_tokens off;
+    client_body_temp_path /tmp/client;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+
+    # A constant path evaluated on each handshake picks up a renewed Secret without an nginx reload.
+    map $ssl_server_name $worker_certs { default /etc/eyes/worker-tls; }
+    server {
+        listen 8443 ssl;
+        listen [::]:8443 ssl;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_certificate $worker_certs/tls.crt;
+        ssl_certificate_key $worker_certs/tls.key;
+        client_max_body_size {{ int64 .Values.manifests.maxBytes }};
+        client_body_timeout 40s;
+        location = /health { return 200; }
+        location ~ ^/api/platform/scans/worker/(claim|renew|complete|fail|drained)$ {
+            if ($request_method != POST) { return 405; }
+            proxy_http_version 1.1;
+            proxy_pass_request_headers off;
+            proxy_set_header Authorization $http_authorization;
+            proxy_set_header Content-Type $http_content_type;
+            proxy_set_header Content-Encoding $http_content_encoding;
+            proxy_request_buffering off;
+            proxy_buffering off;
+            proxy_connect_timeout 3s;
+            proxy_read_timeout 40s;
+            proxy_pass http://127.0.0.1:8080$uri$is_args$args;
+        }
+        location / { return 404; }
+    }
+}
+{{- end -}}
+
+{{- define "eyes.workerContainer" -}}
+- name: worker-tls
+  image: {{ include "eyes.image" (dict "root" . "image" .Values.console.image) }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  command:
+    - nginx
+    - -e
+    - stderr
+    - -c
+    - /etc/eyes/worker/nginx.conf
+    - -g
+    - "daemon off;"
+  ports:
+    - name: https-worker
+      containerPort: 8443
+      protocol: TCP
+  # An unavailable worker certificate must not take the platform's HTTP endpoints out of service.
+  readinessProbe:
+    tcpSocket:
+      port: https-worker
+    periodSeconds: 5
+    timeoutSeconds: 2
+  livenessProbe:
+    tcpSocket:
+      port: https-worker
+    periodSeconds: 10
+    timeoutSeconds: 2
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      cpu: 250m
+      memory: 64Mi
+  securityContext:
+    {{- include "eyes.containerSecurityContext" .Values.console | nindent 4 }}
+  volumeMounts:
+    - name: worker-tls
+      mountPath: /etc/eyes/worker-tls
+      readOnly: true
+    - name: worker-config
+      mountPath: /etc/eyes/worker
+      readOnly: true
+    - name: worker-tmp
+      mountPath: /tmp
+{{- end -}}
+
+{{- define "eyes.workerVolumes" -}}
+- name: worker-tls
+  secret:
+    secretName: {{ .Values.scanner.platformTlsSecret | quote }}
+    # Nginx reads the projected key at handshake time. Missing files fail that handshake only.
+    optional: true
+    defaultMode: 288
+    items:
+      - key: tls.crt
+        path: tls.crt
+      - key: tls.key
+        path: tls.key
+- name: worker-config
+  configMap:
+    name: {{ include "eyes.fullname" . }}-worker-tls
+- name: worker-tmp
+  emptyDir:
+    medium: Memory
+    sizeLimit: 8Mi
+{{- end -}}
+
+{{- if and .Values.scanner.enabled .Values.scanner.platformTlsSecret }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "eyes.fullname" . }}-worker-tls
+  labels:
+    {{- include "eyes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: platform
+data:
+  nginx.conf: |
+    {{- include "eyes.workerConfig" . | nindent 4 }}
+{{- end }}
