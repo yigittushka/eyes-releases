@@ -286,7 +286,7 @@ docker run -d --name eyes-runner --restart unless-stopped \
 Включите `scanner.enabled` в существующем приложении Argo CD и пропустите ручной Deployment ниже.
 С `scanner.registrySecret` доступ автоматически выбирается по образу каждого задания. Файл `sources` не нужен.
 
-Для реестра с анонимным pull в версии 0.2.16 можно выбрать `scanner.sourcesSecret` и оставить
+Для реестра с анонимным pull в версии 0.2.17 можно выбрать `scanner.sourcesSecret` и оставить
 `scanner.registrySecret` пустым. В поле `sources` укажите разрешённые хосты с портом, если он есть в `image`.
 
 ```json

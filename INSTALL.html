@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Eyes 0.2.16 — Офлайн-конфигуратор установки</title>
+  <title>Eyes 0.2.17 — Офлайн-конфигуратор установки</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -211,7 +211,7 @@
         </div>
         <div>
           <div class="title-row">
-            <h1 id="pageTitle">Установка Eyes 0.2.16</h1>
+            <h1 id="pageTitle">Установка Eyes 0.2.17</h1>
             <span class="pill" id="platformBadge">linux/amd64 · offline</span>
           </div>
           <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
@@ -644,7 +644,7 @@
 
   <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
   <script>
-    const VERSION = '0.2.16'.startsWith('{{') ? '0.2.16' : '0.2.16';
+    const VERSION = '0.2.17'.startsWith('{{') ? '0.2.17' : '0.2.17';
     const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
 
     document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
@@ -1210,7 +1210,7 @@
       const compose = mode === 'compose';
       const argo = mode === 'argocd';
       return [
-        'Сверьте версию схемы с разделом 7 INSTALL.md. Если V92 уже успешно применена, для перехода с 0.2.15 на 0.2.16 отдельная миграция не нужна. Шаги ниже предназначены для более ранних схем. Сохраните резервную копию PostgreSQL и проверьте восстановление в отдельной БД. ' +
+        'Сверьте версию схемы с разделом 7 INSTALL.md. Если V92 уже успешно применена, для перехода с 0.2.15 или 0.2.16 на 0.2.17 отдельная миграция не нужна. Шаги ниже предназначены для более ранних схем. Сохраните резервную копию PostgreSQL и проверьте восстановление в отдельной БД. ' +
           (argo ? 'До любых изменений отключите автосинхронизацию действующего Application. Шаблон первой установки с автоматической синхронизацией не применяйте.' :
             'Не выполняйте команды первой установки для существующей БД.'),
         'При переходе через V75, V82 или V87–V91 обязательно выделите окно обслуживания и выполните миграции отдельно. Закройте доступ пользователей и клиентов API. Приостановите публикации CI, сканеры, задания, автомасштабирование, GitOps, очистку SNAPSHOT и сигналы Debezium. Дождитесь завершения запросов.',
