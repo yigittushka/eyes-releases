@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Eyes scanner worker. Only operator-configured origins are contacted. Python 3.11+, POSIX."""
+"""Eyes scanner worker. Only explicitly approved origins are contacted. Python 3.11+, POSIX."""
 import argparse
 import base64
 import collections
@@ -8,12 +8,14 @@ import contextlib
 from dataclasses import dataclass, field
 import errno
 import fcntl
+from functools import partial
 import shutil
 import stat
 import gzip
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -24,6 +26,7 @@ import resource
 import secrets
 import shlex
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -122,10 +125,62 @@ def origin(value):
     return value.rstrip("/")
 
 
-def open_url(url, auth="", body=None, accept="application/json", timeout=40):
+PRIVATE_REGISTRY_NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
+
+
+def registry_address_allowed(value):
+    # Restrict special destinations independently of DNS. The installation must still
+    # confine reachable registry networks and ports (including internal services).
+    ip = ipaddress.ip_address(value)
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip == ipaddress.ip_address("fd00:ec2::254"):
+            return False
+    if any(ip in network for network in PRIVATE_REGISTRY_NETWORKS):
+        return True
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.is_loopback)
+
+
+def registry_connect(address, timeout, source_address):
+    # Validate the complete answer set at every connection, including token and blob
+    # requests. Dial the checked numeric sockaddr without a second hostname lookup.
+    endpoints = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+    if any(not registry_address_allowed(endpoint[4][0]) for endpoint in endpoints):
+        raise Failure("SOURCE")
+    last = OSError("No registry address")
+    for family, kind, protocol, _, target in endpoints:
+        try:
+            with contextlib.ExitStack() as stack:
+                sock = socket.socket(family, kind, protocol)
+                stack.callback(sock.close)
+                sock.settimeout(timeout)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(target)
+                stack.pop_all()
+                return sock
+        except OSError as err:
+            last = err
+    raise last
+
+
+class RegistryHandler(request.HTTPSHandler):
+    def do_open(self, http_class, req, **kwargs):
+        # Keep HTTPSConnection's normal SNI and certificate validation for the DNS name.
+        def connect(*args, **options):
+            connection = http_class(*args, **options)
+            connection._create_connection = registry_connect
+            return connection
+        return super().do_open(connect, req, **kwargs)
+
+
+def open_url(url, auth="", body=None, accept="application/json", timeout=40, *, approved_registry=None):
     headers = {"Accept": accept}
     # Do not send credentials through redirects or implicitly selected proxies.
     handlers = [request.ProxyHandler({}), NoRedirect()]
+    if approved_registry is not None:
+        if body is not None or not url.startswith("https://" + approved_registry + "/"):
+            raise Failure("SOURCE")
+        handlers.append(RegistryHandler())
     if auth:
         headers["Authorization"] = auth
     if body is not None:
@@ -300,11 +355,12 @@ def layer_descriptor(layer, cap):
 
 
 @contextlib.contextmanager
-def layer_archive(base, auth, layer, cap, stats):
+def layer_archive(base, auth, layer, cap, stats, fetch=None):
+    fetch = fetch or open_url
     sha, size = layer_descriptor(layer, cap)
     start = time.monotonic()
     with contextlib.ExitStack() as stack:
-        response = stack.enter_context(open_url(base + "/blobs/" + sha, auth, accept="application/octet-stream"))
+        response = stack.enter_context(fetch(base + "/blobs/" + sha, auth, accept="application/octet-stream"))
         body = LayerBody(response, size, stats)
         stats.network_time += time.monotonic() - start
         if body.prefix == b"\x28\xb5\x2f\xfd":
@@ -416,8 +472,33 @@ def image_reference(job):
     return digest, registry, repo, tag
 
 
-def source_for_image(config, registry, repo):
+def anonymous_source(host, repo):
+    return {"url": "https://" + host, "repositories": [repo], "dockerAuth": True}
+
+
+def approved_host(registry, approval):
+    # Same DNS-only grammar as ScanRegistries.canonical. A numeric address may have
+    # multiple decimal, octal or hexadecimal spellings accepted by the resolver.
+    try:
+        host, _ = docker_key(registry)
+    except ValueError:
+        raise Failure("SOURCE") from None
+    domain = host.partition(":")[0]
+    if (host != approval or domain in ("localhost", "kubernetes.default")
+            or domain.endswith((".localhost", ".svc", ".svc.cluster.local"))
+            or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", domain)):
+        raise Failure("SOURCE")
+    return host
+
+
+def source_for_image(config, registry, repo, approval=None):
     """Resolve the exact repository of this pod or build within the operator's trust boundary."""
+    if config.get("registryMode") == "platform":
+        return anonymous_source(approved_host(registry, approval), repo)
+    if approval is not None:
+        raise Failure("SOURCE")
+    if "registries" not in config:
+        return docker_source(config["registryConfig"], registry, repo)
     src = config["registries"].get(registry)
     if not src and registry.isascii():
         candidate = config["registries"].get(registry.lower())
@@ -428,7 +509,7 @@ def source_for_image(config, registry, repo):
     if src.get("fromImage") is True:
         # No credentials, redirects to a different registry, or URL supplied by
         # a workload. The host is an exact operator-approved host:port.
-        return {"url": "https://" + registry.lower(), "repositories": [repo], "dockerAuth": True}
+        return anonymous_source(registry.lower(), repo)
     if not any(repo == path or repo.startswith(path + "/") for path in src["repositories"]):
         raise Failure("SOURCE", "REPOSITORY_NOT_CONFIGURED")
     return src
@@ -510,7 +591,8 @@ def docker_source(path, registry, repo):
         if auth:
             return {"url": "https://" + host, "authorization": auth, "repositories": [repo], "dockerAuth": True}
         if not prefix:
-            raise Failure("SOURCE")
+            detail = "REPOSITORY_NOT_CONFIGURED" if any(key[0] == host for key in entries) else "REGISTRY_NOT_CONFIGURED"
+            raise Failure("SOURCE", detail)
         prefix = prefix.rpartition("/")[0]
 
 
@@ -518,11 +600,9 @@ def task_config(job, config):
     # Do not send the complete credential inventory to every scan subprocess.
     _, registry, repo, _ = image_reference(job)
     scoped = config.copy()
-    if "registries" in scoped:
-        src = {**source_for_image(config, registry, repo), "repositories": [repo]}
-    else:
-        src = docker_source(scoped.pop("registryConfig"), registry, repo)
-    scoped["registries"] = {registry: src}
+    src = source_for_image(config, registry, repo, job.get("approvedRegistry"))
+    scoped.pop("registryConfig", None)
+    scoped["registries"] = {registry: {**src, "repositories": [repo]}}
     return scoped
 
 
@@ -738,8 +818,9 @@ def label(labels, names, kind):
     return None
 
 
-def pull_token(registry, repo, auth, challenge):
+def pull_token(registry, repo, auth, challenge, fetch=None):
     """One same-origin registry v2 token exchange. Never copy scope or redirects from the challenge."""
+    fetch = fetch or open_url
     try:
         scheme, _, params = challenge.partition(" ")
         if scheme.lower() != "bearer" or len(params) > 4096 or not registry.startswith("https://"):
@@ -755,7 +836,7 @@ def pull_token(registry, repo, auth, challenge):
         query = {"scope": "repository:" + repo + ":pull"}
         if fields.get("service"):
             query["service"] = fields["service"]
-        with open_url(realm + "?" + parse.urlencode(query), auth) as response:
+        with fetch(realm + "?" + parse.urlencode(query), auth) as response:
             raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError()
@@ -770,23 +851,23 @@ def pull_token(registry, repo, auth, challenge):
         raise Failure("DENIED") from None
 
 
-def registry_manifest(base, repo, digest, auth, docker_auth):
+def registry_manifest(base, repo, digest, auth, docker_auth, fetch):
     url = base + "/v2/" + repo + "/manifests/" + digest
     try:
-        response = open_url(url, auth, accept=ACCEPT)
+        response = fetch(url, auth, accept=ACCEPT)
     except error.HTTPError as err:
         if err.code != 401 or not docker_auth:
             raise
         with err:
             challenge = (err.headers or {}).get("WWW-Authenticate", "")
         try:
-            auth = pull_token(base, repo, auth, challenge)
+            auth = pull_token(base, repo, auth, challenge, fetch)
         except error.HTTPError as token_error:
             if token_error.code != 404:
                 raise
             token_error.close()
             raise Failure("MISSING", "TOKEN_ENDPOINT_MISSING") from None
-        response = open_url(url, auth, accept=ACCEPT)
+        response = fetch(url, auth, accept=ACCEPT)
     with response, io.BytesIO() as buffer:
         copy_checked(response, buffer, 4 * MIB, digest)
         return buffer.getvalue(), auth
@@ -852,20 +933,20 @@ def image_document(raw):
     return value
 
 
-def resolve_registry_image(url, repo, digest, credentials, docker_auth, platform):
+def resolve_registry_image(url, repo, digest, credentials, docker_auth, platform, fetch):
     """Resolve an index and child on the same route. A missing child may exist on the next mirror."""
-    manifest, auth = registry_manifest(url, repo, digest, credentials, docker_auth)
+    manifest, auth = registry_manifest(url, repo, digest, credentials, docker_auth, fetch)
     doc = image_document(manifest)
     if (doc.get("mediaType") in INDEX_MEDIA_TYPES
             or (not doc.get("layers") and isinstance(doc.get("manifests"), list))):
         child = select_index_manifest(doc, platform)
         try:
-            manifest, auth = registry_manifest(url, repo, child, auth, False)
+            manifest, auth = registry_manifest(url, repo, child, auth, False, fetch)
         except error.HTTPError as err:
             if err.code != 401 or not docker_auth:
                 raise
             err.close()
-            manifest, auth = registry_manifest(url, repo, child, credentials, True)
+            manifest, auth = registry_manifest(url, repo, child, credentials, True, fetch)
         doc = image_document(manifest)
         if doc.get("artifactType") or doc.get("mediaType", IMAGE_MEDIA_TYPES[0]) not in IMAGE_MEDIA_TYPES:
             raise Failure("UNSUPPORTED")
@@ -880,7 +961,9 @@ def artifact(job, config, work, stats=None):
     labels. The layout is taken from the operator's settings, else from how the image starts Java."""
     stats = stats or ScanStats()
     digest, registry, repo, tag = image_reference(job)
-    src = source_for_image(config, registry, repo)
+    approved = job.get("approvedRegistry")
+    src = source_for_image(config, registry, repo, approved)
+    fetch = partial(open_url, approved_registry=approved) if approved is not None else open_url
     max_mib = config.get("maxMiB", 512)
     cap = max_mib * MIB
     selected = min(max_mib, config.get("maxArtifactMiB", max_mib)) * MIB
@@ -891,12 +974,12 @@ def artifact(job, config, work, stats=None):
         stats.stage = "ARTIFACT"
         auth = src.get("authorization", "")
         base = origin(src["artifacts"]) + "/" + repo + "/" + digest[7:]
-        with open_url(base + "/artifact.json", auth) as response:
+        with fetch(base + "/artifact.json", auth) as response:
             record = image_document(response.read(65537))
         if (record.get("imageDigest") != digest or record.get("service") != job["service"]
                 or not isinstance(record.get("jarDigest"), str) or not DIGEST.fullmatch(record["jarDigest"])):
             raise Failure("INVALID")
-        with open_url(base + "/app.jar", auth) as response, out.open("xb") as dst:
+        with fetch(base + "/app.jar", auth) as response, out.open("xb") as dst:
             copy_checked(response, dst, selected, record["jarDigest"])
         stats.selected_bytes, stats.files = out.stat().st_size, 1
         return {**result, "jar": out}
@@ -904,7 +987,7 @@ def artifact(job, config, work, stats=None):
     for origin_url, candidate_auth in registry_bases(src, tag):
         try:
             doc, auth = resolve_registry_image(origin_url, repo, digest, candidate_auth, src.get("dockerAuth", False),
-                                               src.get("platform") or config.get("platform"))
+                                               src.get("platform") or config.get("platform"), fetch)
         except error.HTTPError as err:
             if err.code == 404:
                 err.close()
@@ -922,7 +1005,7 @@ def artifact(job, config, work, stats=None):
             raise Failure("INVALID")
         stats.stage = "CONFIG"
         buffer = io.BytesIO()
-        with open_url(base + "/blobs/" + reference["digest"], auth, accept="application/octet-stream") as response:
+        with fetch(base + "/blobs/" + reference["digest"], auth, accept="application/octet-stream") as response:
             copy_checked(response, buffer, 4 * MIB, reference["digest"])
         image_config = image_document(buffer.getvalue())
     stats.stage = "LAYOUT"
@@ -953,7 +1036,7 @@ def artifact(job, config, work, stats=None):
     if target is not None:
         web = WebAssets() if layout == "auto" and not explicit and not plan["jar"] else None
         for layer in reversed(doc["layers"]):
-            with layer_archive(base, auth, layer, cap, stats) as archive:
+            with layer_archive(base, auth, layer, cap, stats, fetch) as archive:
                 found = read_layer(archive, target, out, selected, web)
             if found:
                 stats.selected_bytes, stats.files = out.stat().st_size, 1
@@ -969,7 +1052,7 @@ def artifact(job, config, work, stats=None):
         digest, size = layer_descriptor(layer, cap)
         key = hashlib.sha256(scope + f"{digest}:{size}".encode()).hexdigest()
         if key not in stats.known_layers:
-            with layer_archive(base, auth, layer, cap, stats) as archive:
+            with layer_archive(base, auth, layer, cap, stats, fetch) as archive:
                 relevant = tree.read(archive)
             if relevant:
                 continue
@@ -1394,7 +1477,17 @@ def load_settings():
             raise ValueError()
     except (OSError, ValueError):
         raise ConfigurationError("check EYES_RUNNER_TOKEN or the runner-token file") from None
-    if "EYES_REGISTRY_CONFIG" in os.environ:
+    mode = os.getenv("EYES_SCAN_REGISTRY_MODE", "local")
+    if mode not in ("local", "platform"):
+        raise ConfigurationError("EYES_SCAN_REGISTRY_MODE must be local or platform")
+    if mode == "platform":
+        if not base.startswith("https://"):
+            raise ConfigurationError("EYES_SCAN_REGISTRY_MODE=platform requires HTTPS for EYES_PLATFORM_URL")
+        if ("EYES_REGISTRY_CONFIG" in os.environ or "EYES_SOURCE_CREDENTIALS" in os.environ
+                or os.path.lexists(creds / "sources") or os.path.lexists(creds / "registry")):
+            raise ConfigurationError("EYES_SCAN_REGISTRY_MODE=platform requires removing local registry credentials")
+        config = {}
+    elif "EYES_REGISTRY_CONFIG" in os.environ:
         if "EYES_SOURCE_CREDENTIALS" in os.environ:
             raise ConfigurationError("choose either EYES_REGISTRY_CONFIG or EYES_SOURCE_CREDENTIALS")
         path = os.environ["EYES_REGISTRY_CONFIG"]
@@ -1407,6 +1500,8 @@ def load_settings():
         except (OSError, ValueError):
             raise ConfigurationError("check the sources JSON file and EYES_SOURCE_CREDENTIALS") from None
         validate_sources(config)
+    # An unrecognised field in a legacy sources file cannot opt in to managed pulls.
+    config["registryMode"] = mode
     if "EYES_MAX_ARTIFACT_MIB" in os.environ:
         value = os.environ["EYES_MAX_ARTIFACT_MIB"]
         if not re.fullmatch(r"[1-9][0-9]{0,3}", value):
@@ -1456,6 +1551,14 @@ def publication_problem(response):
     return "PUBLISH_REJECTED"
 
 
+def build_ref(service, digest):
+    # Same build identity as DiagnosticLog.buildRef. Never derive this from a lease or credentials.
+    if (not isinstance(service, str) or not SERVICE.fullmatch(service)
+            or not isinstance(digest, str) or not DIGEST.fullmatch(digest)):
+        return "unknown"
+    return hashlib.sha256(("eyes.build.v2:" + service + ":" + digest).encode("ascii")).hexdigest()[:32]
+
+
 class Runner:
     def __init__(self, args):
         self.config, self.auth, self.base = load_settings()
@@ -1469,13 +1572,15 @@ class Runner:
 
     def post(self, action, body=b"", **query):
         with open_url(self.base + action + "?" + parse.urlencode(query), self.auth, body) as response:
+            if action == "renew" and self.config.get("registryMode") == "platform" and response.status != 204:
+                raise ValueError("Unconfirmed lease renewal")
             raw = response.read(16385)
             if len(raw) > 16384:
                 raise ValueError("Oversized Eyes response")
             # Bounded reads detect broken chunks but may silently stop before Content-Length.
             if response.length:
                 raise http.client.IncompleteRead(raw, response.length)
-            value = json.loads(raw) if raw else {}
+            value = json.loads(raw, object_pairs_hook=unique_fields) if raw else {}
             if not isinstance(value, dict):
                 raise ValueError("Invalid Eyes response")
             self.retry_delay = 5
@@ -1483,17 +1588,24 @@ class Runner:
 
     def process(self, job):
         lease = job["lease"]
+        reference = "build_ref=" + build_ref(job.get("service"), job.get("imageDigest"))
         started = time.monotonic()
         deadline = started + int(job["timeoutSeconds"])
         try:
             config = task_config(job, self.config)
         except Failure as err:
-            self.post("fail", lease=lease, reason=str(err))
+            detail = err.detail if err.detail in ("REGISTRY_NOT_CONFIGURED", "REPOSITORY_NOT_CONFIGURED") else ""
+            self.post("fail", lease=lease, reason=str(err), **({"detail": detail} if detail else {}))
             if str(err) == "SOURCE":
-                print(job["service"], job["imageDigest"][:19], "SOURCE", "stage=SOURCE",
-                      "detail=" + (err.detail or "CHECK_IMAGE_AND_CREDENTIALS"), flush=True)
+                print("eyes.scan", reference, "SOURCE", "stage=SOURCE", "detail=" + (detail or "CHECK_IMAGE_AND_CREDENTIALS"), flush=True)
             return False
         with workspace(self.config.get("workDir")) as (tmp, lock):
+            if config.get("registryMode") == "platform":
+                # A revoked or superseded lease must fail before the child can contact the registry.
+                self.post("renew", lease=lease)
+                if time.monotonic() >= deadline:
+                    self.post("fail", lease=lease, reason="TIMEOUT")
+                    return False
             # Separate process group: one hard deadline for download, unpacking and the scanner.
             proc = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "_task"], cwd=tmp, pass_fds=(lock,),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
@@ -1541,7 +1653,7 @@ class Runner:
                     result = "INVALID"
             published = time.monotonic()
         finished = time.monotonic()
-        print(job["service"], job["imageDigest"][:19], result, stats,
+        print("eyes.scan", reference, result, stats,
               f"report_ms={round(1000 * (published - publishing))} cleanup_ms={round(1000 * (finished - published))} "
               f"total_ms={round(1000 * (finished - started))}", flush=True)
         return result == "OK"
@@ -1557,8 +1669,9 @@ class Runner:
             if len(active) < self.parallel:
                 wait_seconds = 20 if self.vm and not self.once and not active else 0
                 claim_started = time.monotonic()
+                managed = self.config.get("registryMode") == "platform"
                 response = self.post("claim", executor="VM" if self.vm else "JENKINS", **self.identity,
-                                     waitSeconds=wait_seconds)
+                                     waitSeconds=wait_seconds, **({"registryMode": "platform"} if managed else {}))
                 if job := response.get("task"):
                     active.add(pool.submit(self.process, job))
                     continue
@@ -1601,7 +1714,7 @@ class Runner:
             except (OSError, ValueError, error.URLError, http.client.HTTPException) as err:
                 code = getattr(err, "code", type(err).__name__)
                 hint = {401: "check runner token", 403: "check runner token", 404: "check EYES_PLATFORM_URL",
-                        409: "check dispatch ID and agent wait time"}.get(code, "check Eyes connectivity and CA")
+                        409: "check registry mode, dispatch ID and agent wait time"}.get(code, "check Eyes connectivity and CA")
                 print("Eyes connection failed", code, hint, file=sys.stderr)
                 if not self.vm or self.once:
                     return 1
@@ -1664,6 +1777,8 @@ def main():
         print("Eyes configuration error:", err, file=sys.stderr)
         return 78
     if args.mode == "doctor":
+        if runner.config["registryMode"] == "platform":
+            print("Registry mode: platform. Anonymous HTTPS pulls require explicit approval in each task.")
         if runner.config["requireTmpfs"]:
             print("Streaming OCI layers. Workspace verified: tmpfs. Artifact limit (MiB):",
                   min(runner.config.get("maxMiB", 512), runner.config.get("maxArtifactMiB", 512)))

@@ -33,7 +33,10 @@ env:
   - name: EYES_IMAGE_PLATFORM
     value: {{ . | quote }}
   {{- end }}
-  {{- if .scanner.registrySecret }}
+  {{- if eq .scanner.registryMode "platform" }}
+  - name: EYES_SCAN_REGISTRY_MODE
+    value: {{ .scanner.registryMode | quote }}
+  {{- else if .scanner.registrySecret }}
   - name: EYES_REGISTRY_CONFIG
     value: /etc/eyes/registry/config.json
   {{- end }}
@@ -48,7 +51,7 @@ volumeMounts:
   - name: registry
     mountPath: /etc/eyes/registry
     readOnly: true
-  {{- else }}
+  {{- else if .scanner.sourcesSecret }}
   - name: sources
     mountPath: /etc/eyes/sources
     subPath: sources
@@ -62,6 +65,16 @@ volumeMounts:
 {{- end }}
 
 {{- $r := .Values.scanner | default dict -}}
+{{- if and (hasKey $r "registryMode") (not (has $r.registryMode (list "local" "platform"))) -}}
+{{- fail "scanner.registryMode must be local or platform" -}}
+{{- end -}}
+{{- if eq $r.registryMode "platform" -}}
+{{- if or $r.registrySecret $r.sourcesSecret -}}
+{{- fail "Leave scanner.registrySecret and scanner.sourcesSecret empty for scanner.registryMode=platform" -}}
+{{- end -}}
+{{- else if and $r.enabled (ne (len (compact (list $r.registrySecret $r.sourcesSecret))) 1) -}}
+{{- fail "Choose exactly one of scanner.registrySecret or scanner.sourcesSecret" -}}
+{{- end -}}
 {{- if $r.enabled -}}
 {{- $base := $r.platformUrl | default "" -}}
 {{- if $r.platformTlsSecret -}}
@@ -71,9 +84,6 @@ volumeMounts:
 {{- fail "scanner.platformCaConfigMap requires scanner.platformTlsSecret" -}}
 {{- else if or (not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" $base)) (hasSuffix "/api/platform" (trimAll "/" $base)) -}}
 {{- fail "Set scanner.platformUrl to the HTTPS base URL from Eyes without /api/platform" -}}
-{{- end -}}
-{{- if ne (len (compact (list $r.registrySecret $r.sourcesSecret))) 1 -}}
-{{- fail "Choose exactly one of scanner.registrySecret or scanner.sourcesSecret" -}}
 {{- end -}}
 {{- $scratch := include "eyes.scanner.mib" $r.scratchSize | int64 -}}
 {{- $memory := include "eyes.scanner.mib" $r.resources.limits.memory | int64 -}}
@@ -107,6 +117,10 @@ automountServiceAccountToken: false
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  {{- if eq .Values.platform.upgradeMode "ArgoSync" }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  {{- end }}
   name: {{ $name }}
   labels:
     {{- include "eyes.labels" . | nindent 4 }}
@@ -134,7 +148,9 @@ spec:
         app.kubernetes.io/component: scanner
       annotations:
         eyes.io/credentials-revision: {{ $r.credentialsRevision | quote }}
-        {{- if and (not $r.caConfigMap) .Values.trust.certificates }}
+        {{- if $r.createCaConfigMap }}
+        checksum/trust: {{ include "eyes.scannerCaBundle" . | sha256sum }}
+        {{- else if and (not $r.caConfigMap) .Values.trust.certificates }}
         checksum/trust: {{ .Values.trust.certificates | sha256sum }}
         {{- end }}
     spec:
@@ -185,7 +201,7 @@ spec:
             items:
               - key: .dockerconfigjson
                 path: config.json
-        {{- else }}
+        {{- else if $r.sourcesSecret }}
         - name: sources
           secret:
             secretName: {{ $r.sourcesSecret | quote }}

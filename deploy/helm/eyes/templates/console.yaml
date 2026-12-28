@@ -4,6 +4,10 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  {{- if eq .Values.platform.upgradeMode "ArgoSync" }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  {{- end }}
   name: {{ $fullname }}-console
   labels:
     {{- include "eyes.labels" . | nindent 4 }}

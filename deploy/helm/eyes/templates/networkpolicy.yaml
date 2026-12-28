@@ -11,7 +11,9 @@ The console is reached from outside and goes only to the platform.
 {{- end -}}
 {{- $dns := dict "to" (list $dnsPeer (dict "ipBlock" (dict "cidr" "169.254.0.0/16"))) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP")) -}}
 {{- $platformEgress := list $dns -}}
-{{- if $v.kubernetes.enabled -}}
+{{- $argo := eq $v.platform.upgradeMode "ArgoSync" -}}
+{{- $migrationEgress := list $dns -}}
+{{- if or $argo $v.kubernetes.enabled -}}
 {{- $ports := list -}}
 {{- range $v.networkPolicy.kubernetesApi.ports -}}{{- $ports = append $ports (dict "port" (int64 .) "protocol" "TCP") -}}{{- end -}}
 {{- $api := dict "ports" $ports -}}
@@ -20,7 +22,8 @@ The console is reached from outside and goes only to the platform.
 {{- range . -}}{{- $blocks = append $blocks (dict "ipBlock" (dict "cidr" .)) -}}{{- end -}}
 {{- $_ := set $api "to" $blocks -}}
 {{- end -}}
-{{- $platformEgress = append $platformEgress $api -}}
+{{- if $v.kubernetes.enabled -}}{{- $platformEgress = append $platformEgress $api -}}{{- end -}}
+{{- if $argo -}}{{- $migrationEgress = append $migrationEgress $api -}}{{- end -}}
 {{- end -}}
 {{- $platformEgress = concat $platformEgress $v.networkPolicy.platformEgress }}
 apiVersion: networking.k8s.io/v1
@@ -59,12 +62,16 @@ spec:
     {{- end }}
   egress:
     {{- toYaml $platformEgress | nindent 4 }}
-{{- if $v.platform.migrationJob }}
+{{- if or $argo $v.platform.migrationJob }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ $fullname }}-migration
+  {{- if $argo }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  {{- end }}
   labels:
     {{- include "eyes.labels" . | nindent 4 }}
     app.kubernetes.io/component: migration
@@ -76,9 +83,9 @@ spec:
     - Ingress
     - Egress
   ingress: []
-  # Reuse the configured database path and DNS without adding the Kubernetes API.
+  # Only Argo hooks need API access in addition to DNS and the database.
   egress:
-    {{- toYaml (concat (list $dns) $v.networkPolicy.platformEgress) | nindent 4 }}
+    {{- toYaml (concat $migrationEgress $v.networkPolicy.platformEgress) | nindent 4 }}
 {{- end }}
 ---
 apiVersion: networking.k8s.io/v1

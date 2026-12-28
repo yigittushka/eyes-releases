@@ -26,6 +26,7 @@
             "nativeImage": { "type": "boolean" },
             "nativeMaxHeapFreeMiB": { "type": "integer", "minimum": 0, "maximum": 2048 },
             "jvmReleaseIdleMemory": { "type": "boolean" },
+            "upgradeMode": { "enum": ["Standard", "ArgoSync"] },
             "migrationJob": { "type": "boolean" },
             "updateStrategy": { "enum": ["Auto", "Recreate", "RollingUpdate"] },
             "startupTimeoutSeconds": { "type": "integer", "minimum": 5, "multipleOf": 5, "maximum": 2147483645 },
@@ -46,6 +47,7 @@
             "replicas": { "minimum": 1 },
             "resolver": { "type": "string", "minLength": 1 },
             "extraEnv": false,
+            "upgradeMode": false,
             "migrationJob": false,
             "updateStrategy": false,
             "startupTimeoutSeconds": false,
@@ -72,10 +74,12 @@
         "autoGenerateToken": { "type": "boolean" },
         "tokenGeneration": { "type": "integer", "minimum": 1, "maximum": 99999 },
         "existingSecret": { "$ref": "#/definitions/name" },
+        "registryMode": { "enum": ["local", "platform"] },
         "registrySecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
         "sourcesSecret": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
         "credentialsRevision": { "type": "string", "minLength": 1 },
         "caConfigMap": { "anyOf": [{ "const": "" }, { "$ref": "#/definitions/name" }] },
+        "createCaConfigMap": { "type": "boolean" },
         "replicas": { "type": "integer", "minimum": 1, "maximum": 16 },
         "parallel": { "type": "integer", "enum": [1, 2, 4, 8, 16] },
         "maxArtifactMiB": { "type": "integer", "minimum": 1, "maximum": 512 },
@@ -86,6 +90,21 @@
       "allOf": [{
         "if": { "required": ["autoGenerateToken"], "properties": { "autoGenerateToken": { "const": true } } },
         "then": { "required": ["image", "architecture", "tokenGeneration"] }
+      }, {
+        "if": { "required": ["createCaConfigMap"], "properties": { "createCaConfigMap": { "const": true } } },
+        "then": { "required": ["caConfigMap"], "properties": { "caConfigMap": { "minLength": 1 } } }
+      }, {
+        "if": { "required": ["registryMode"], "properties": { "registryMode": { "const": "platform" } } },
+        "then": { "properties": { "registrySecret": { "const": "" }, "sourcesSecret": { "const": "" } } },
+        "else": {
+          "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
+          "then": {
+            "oneOf": [
+              { "required": ["registrySecret"], "properties": { "registrySecret": { "minLength": 1 } } },
+              { "required": ["sourcesSecret"], "properties": { "sourcesSecret": { "minLength": 1 } } }
+            ]
+          }
+        }
       }],
       "if": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
       "then": {
@@ -1391,6 +1410,7 @@
         "nativeImage": true,
         "nativeMaxHeapFreeMiB": true,
         "jvmReleaseIdleMemory": true,
+        "upgradeMode": true,
         "migrationJob": true,
         "updateStrategy": true,
         "startupTimeoutSeconds": true,

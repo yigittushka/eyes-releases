@@ -1,0 +1,28 @@
+{{- define "eyes.scannerCaBundle" -}}
+{{- $bundle := .Files.Get "files/eyes-corporate-ca.pem" | replace "\r\n" "\n" | trim -}}
+{{- if not $bundle -}}
+{{- fail "Add public CA certificates to files/eyes-corporate-ca.pem or disable scanner.createCaConfigMap" -}}
+{{- end -}}
+{{- if not (regexMatch "^([[:space:]]*-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/]+={0,2}\n)+-----END CERTIFICATE-----)+$" $bundle) -}}
+{{- fail "Only public PEM certificates are allowed in files/eyes-corporate-ca.pem" -}}
+{{- end -}}
+{{- $bundle -}}
+{{- end -}}
+
+{{- /* Keep registry trust even when the scanner is stopped for an upgrade or the source Secret is removed. */ -}}
+{{- if .Values.scanner.createCaConfigMap -}}
+{{- $name := required "Set scanner.caConfigMap when scanner.createCaConfigMap is enabled" .Values.scanner.caConfigMap -}}
+{{- $base := include "eyes.fullname" . -}}
+{{- if or (and .Values.trust.certificates (eq $name (printf "%s-trust" $base))) (and .Values.scanner.platformTlsSecret (eq $name (printf "%s-worker-tls" $base))) -}}
+{{- fail "scanner.caConfigMap conflicts with another chart ConfigMap" -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name | quote }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+data:
+  ca.crt: |
+    {{- include "eyes.scannerCaBundle" . | nindent 4 }}
+{{- end }}

@@ -1,5 +1,9 @@
 {{- $v := .Values -}}
 {{- $p := $v.platform -}}
+{{- $argo := eq $p.upgradeMode "ArgoSync" -}}
+{{- if and $argo (or $p.migrationJob (ne (int $p.replicas) 1) (eq $p.updateStrategy "RollingUpdate")) -}}
+{{- fail "ArgoSync requires platform.replicas=1, platform.migrationJob=false and Auto or Recreate" -}}
+{{- end -}}
 {{- if and $p.migrationJob (ne (int $p.replicas) 0) -}}
 {{- fail "platform.migrationJob requires platform.replicas=0. Scale down and wait for all platform pods to stop before enabling the Job" -}}
 {{- end -}}
@@ -27,7 +31,7 @@
 {{- end -}}
 {{- $env = append $env (dict "name" "PLATFORM_DB_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" $v.database.secret.name "key" $v.database.secret.passwordKey))) -}}
 {{- /* Only database access and the runtime's trust configuration belong in the Job. */ -}}
-{{- $migrationEnv := append $env (dict "name" "EYES_MIGRATE_ONLY" "value" "true") -}}
+{{- $migrationEnv := $env -}}
 {{- if $v.database.maxPoolSize -}}{{- $env = append $env (dict "name" "PLATFORM_DB_MAX_POOL_SIZE" "value" (printf "%d" (int64 $v.database.maxPoolSize))) -}}{{- end -}}
 {{- $env = append $env (dict "name" "PLATFORM_ENVIRONMENT" "value" $v.environment) -}}
 {{- if $v.stands -}}
@@ -345,12 +349,14 @@
 {{- /* Include legacy extraEnv and Spring's platform.registry aliases in the same check. */ -}}
 {{- $tokens := dict -}}
 {{- range $env -}}
+{{- if eq .name "EYES_ARGO_SYNC" -}}{{- fail "EYES_ARGO_SYNC is reserved for platform.upgradeMode" -}}{{- end -}}
 {{- if eq .name "EYES_MIGRATE_ONLY" -}}{{- fail "EYES_MIGRATE_ONLY is reserved for platform.migrationJob" -}}{{- end -}}
 {{- /* NUL cannot be passed to a process. YAML may rewrite C1 or drop the whole list. */ -}}
 {{- if regexMatch "[\\x00\\x7f-\\x9f]" (toString .) -}}
 {{- fail (printf "Unsupported control character in platform environment variable %s" .name) -}}
 {{- end -}}
 {{- $name := .name | upper | replace "_" "" | trimPrefix "PLATFORM" -}}
+{{- if eq $name "EYESSCANREGISTRYMODE" -}}{{- fail "Use scanner.registryMode instead of platform.extraEnv" -}}{{- end -}}
 {{- if has $name (list "REGISTRYCHECKTOKEN" "REGISTRYPUBLISHTOKEN" "EYESSCANRUNNERTOKEN" "EYESSCANEVENTTOKEN") -}}
 {{- if hasKey $tokens $name -}}{{- fail (printf "duplicate manifest token variable %s" .name) -}}{{- end -}}
 {{- $ref := (.valueFrom | default dict).secretKeyRef | default dict -}}
@@ -360,6 +366,9 @@
 {{- end -}}
 {{- end -}}
 {{- with $v.scanner -}}
+{{- if eq .registryMode "platform" -}}
+{{- $env = append $env (dict "name" "EYES_SCAN_REGISTRY_MODE" "value" .registryMode) -}}
+{{- end -}}
 {{- if or .enabled .autoGenerateToken -}}{{- $_ := set $tokens "scanner" (printf "%s/runner-token" (include "eyes.runnerSecret" $)) -}}{{- end -}}
 {{- end -}}
 {{- with $tokens.REGISTRYCHECKTOKEN -}}
@@ -370,15 +379,28 @@
 {{- /* Share the image, security context, trust store and scheduling between both workloads. */ -}}
 {{- $components := list "platform" -}}
 {{- if $p.migrationJob -}}{{- $components = append $components "migration" -}}{{- end -}}
+{{- if $argo -}}
+{{- $components = list "platform" "upgrade" "upgrade-check" -}}
+{{- $env = append $env (dict "name" "EYES_ARGO_SYNC" "value" "true") -}}
+{{- end -}}
 {{- range $component := $components -}}
-{{- $migrate := eq $component "migration" -}}
+{{- $check := eq $component "upgrade-check" -}}
+{{- $migrate := ne $component "platform" -}}
+{{- $hookName := printf "%s-%s" $fullname $component -}}
 {{- $worker := and $direct (not $migrate) -}}
 {{- if $migrate }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  {{- /* Keep the completed Job until explicitly pruned. No hook, TTL or revision in its name. */ -}}
+  {{- if $argo }}
+  name: {{ $hookName }}
+  annotations:
+    argocd.argoproj.io/hook: {{ ternary "PostSync" "Sync" $check }}
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+    argocd.argoproj.io/sync-wave: "0"
+  {{- else }}
+  {{- /* Keep the manual Job until explicitly pruned. */ -}}
   {{- $job := printf "%s-migrate-%s" $fullname ($.Chart.Version | lower | replace "." "-" | replace "+" "-") }}
   {{- if gt (len $job) 63 }}
   {{- $job = printf "%s-migrate-%s" ($fullname | trunc 42 | trimSuffix "-") ($job | sha256sum | trunc 12) }}
@@ -386,6 +408,7 @@ metadata:
   name: {{ $job }}
   annotations:
     argocd.argoproj.io/sync-wave: "1"
+  {{- end }}
   labels:
     {{- include "eyes.labels" $ | nindent 4 }}
     app.kubernetes.io/component: migration
@@ -399,6 +422,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $fullname }}-platform
+  {{- if $argo }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  {{- end }}
   labels:
     {{- include "eyes.labels" $ | nindent 4 }}
     app.kubernetes.io/component: platform
@@ -421,7 +448,7 @@ spec:
     metadata:
       labels:
         {{- include "eyes.labels" $ | nindent 8 }}
-        app.kubernetes.io/component: {{ $component }}
+        app.kubernetes.io/component: {{ ternary "migration" "platform" $migrate }}
         {{- if not $migrate }}
         {{- with (omit ($p.podLabels | default dict) "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "app.kubernetes.io/managed-by" "app.kubernetes.io/version" "helm.sh/chart") }}
         {{- toYaml . | nindent 8 }}
@@ -442,6 +469,9 @@ spec:
     spec:
       {{- if $migrate }}
       restartPolicy: Never
+      {{- if $argo }}
+      serviceAccountName: {{ $hookName }}
+      {{- end }}
       automountServiceAccountToken: false
       {{- else }}
       serviceAccountName: {{ $fullname }}-platform
@@ -532,6 +562,24 @@ spec:
           {{- end }}
           {{- if $migrate }}
           env:
+            - name: EYES_MIGRATE_ONLY
+              value: {{ ternary (ternary "argo-check" "argo" $check) "true" $argo | quote }}
+            {{- if $argo }}
+            - name: EYES_UPGRADE_RELEASE
+              value: {{ $.Release.Name | quote }}
+            - name: EYES_UPGRADE_PREFIX
+              value: {{ $fullname | quote }}
+            - name: EYES_UPGRADE_PLATFORM_DIGEST
+              value: {{ $p.image.digest | quote }}
+            - name: EYES_UPGRADE_CONSOLE_DIGEST
+              value: {{ $v.console.image.digest | quote }}
+            - name: EYES_UPGRADE_SCANNER_DIGEST
+              value: {{ $v.scanner.image.digest | quote }}
+            - name: EYES_UPGRADE_SCANNERS
+              value: {{ ternary (int ($v.scanner.replicas | default 1)) 0 $v.scanner.enabled | quote }}
+            - name: EYES_UPGRADE_CONSOLES
+              value: {{ $v.console.replicas | quote }}
+            {{- end }}
             {{- toYaml $migrationEnv | required "Cannot serialize the migration environment" | nindent 12 }}
           {{- else }}
           ports:
@@ -574,6 +622,11 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if and $argo $migrate }}
+            - name: upgrade-api
+              mountPath: /var/run/eyes-upgrade
+              readOnly: true
+            {{- end }}
             {{- if and $worker $v.kubernetes.enabled }}
             - name: platform-api
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
@@ -604,14 +657,15 @@ spec:
       volumes:
         {{- if $worker }}
         {{- include "eyes.workerVolumes" $ | nindent 8 }}
-        {{- if $v.kubernetes.enabled }}
-        - name: platform-api
+        {{- end }}
+        {{- if or (and $worker $v.kubernetes.enabled) (and $argo $migrate) }}
+        - name: {{ ternary "upgrade-api" "platform-api" $migrate }}
           projected:
             defaultMode: 288
             sources:
               - serviceAccountToken:
                   path: token
-                  expirationSeconds: 3600
+                  expirationSeconds: {{ ternary 600 3600 $migrate }}
               - configMap:
                   name: kube-root-ca.crt
                   items:
@@ -622,7 +676,6 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
-        {{- end }}
         {{- end }}
         {{- if and (not $migrate) $sourceVolumes }}
         {{- toYaml $sourceVolumes | nindent 8 }}

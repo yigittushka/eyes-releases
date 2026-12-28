@@ -20,6 +20,9 @@ platform:
     repository: eyes-platform
     # The release writes the digest of the built image here.
     digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  # Standard keeps the manual maintenance procedure. ArgoSync requires a single owner
+  # of the database, direct/session PostgreSQL and a full Argo CD sync. See README.
+  upgradeMode: Standard
   # For maintenance, set replicas to 0 and sync first. Wait for the platform pods
   # and database sessions to close before enabling the migration Job in a second sync.
   replicas: 2
@@ -111,8 +114,11 @@ scanner:
   tokenGeneration: 1
   # Manual mode only. The generated Secret has a separate release-scoped name.
   existingSecret: eyes-runner
-  # Recommended: existing kubernetes.io/dockerconfigjson Secret for application pulls.
-  # The worker resolves image hosts and paths per job. No host list or sources file.
+  # local: when enabled, choose exactly one of the two Secrets below.
+  # platform: anonymous HTTPS only, hosts approved in Eyes for all environments.
+  # Leave BOTH Secrets empty. Applies to the platform even with an external worker.
+  registryMode: local
+  # Existing kubernetes.io/dockerconfigjson Secret for application pulls in local mode.
   registrySecret: ""
   # Alternative for legacy workers, path restrictions, custom routing or JAR layouts.
   # Set this to a Secret with key "sources" and leave registrySecret empty.
@@ -121,6 +127,9 @@ scanner:
   credentialsRevision: "1"
   # Empty inherits the platform's corporate certificates from trust.
   caConfigMap: ""
+  # Opt in to creating the named scanner CA ConfigMap from files/eyes-corporate-ca.pem.
+  # Independent of the worker and registry mode. Leave false for an existing ConfigMap.
+  createCaConfigMap: false
   replicas: 1
   parallel: 1
   # Per task, across all layers. The whole layer is never staged.

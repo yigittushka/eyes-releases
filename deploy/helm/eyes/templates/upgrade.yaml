@@ -1,0 +1,69 @@
+{{- if eq .Values.platform.upgradeMode "ArgoSync" }}
+{{- $fullname := include "eyes.fullname" . }}
+{{- if gt (len $fullname) 49 }}{{ fail "ArgoSync requires a release prefix of at most 49 characters" }}{{ end }}
+{{- range $suffix := list "upgrade" "upgrade-check" }}
+{{- $name := printf "%s-%s" $fullname $suffix }}
+{{- $metadata := dict "name" $name "annotations" (dict "argocd.argoproj.io/sync-wave" "-2") "labels" (include "eyes.labels" $ | fromYaml) }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  {{- toYaml $metadata | nindent 2 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  {{- toYaml $metadata | nindent 2 }}
+rules:
+  - apiGroups:
+      - "apps"
+    resources:
+      - "deployments"
+    verbs:
+      - "get"
+    resourceNames:
+      - "{{ $fullname }}-scanner"
+      - "{{ $fullname }}-platform"
+      {{- if eq $suffix "upgrade-check" }}
+      - "{{ $fullname }}-console"
+      {{- end }}
+  {{- if eq $suffix "upgrade" }}
+  - apiGroups:
+      - "apps"
+    resources:
+      - "deployments/scale"
+    verbs:
+      - "get"
+      - "update"
+    resourceNames:
+      - "{{ $fullname }}-scanner"
+      - "{{ $fullname }}-platform"
+  - apiGroups:
+      - ""
+    resources:
+      - "pods"
+    verbs:
+      - "list"
+  - apiGroups:
+      - "autoscaling"
+    resources:
+      - "horizontalpodautoscalers"
+    verbs:
+      - "list"
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  {{- toYaml $metadata | nindent 2 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+{{- end }}
+{{- end }}
