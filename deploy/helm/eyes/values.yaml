@@ -20,10 +20,11 @@ platform:
     repository: eyes-platform
     # The release writes the digest of the built image here.
     digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-  # Standard keeps the manual maintenance procedure. ArgoSync requires a single owner
-  # of the database, direct/session PostgreSQL and a full Argo CD sync. See README.
+  # Standard with one replica and Recreate (including Auto) checks the database
+  # and runs supported upgrades on startup. See README for maintenance requirements.
+  # ArgoSync requires a single owner, direct/session PostgreSQL and a full Argo CD sync.
   upgradeMode: Standard
-  # For maintenance, set replicas to 0 and sync first. Wait for the platform pods
+  # For a manual migration Job, set replicas to 0 and sync first. Wait for the platform pods
   # and database sessions to close before enabling the migration Job in a second sync.
   replicas: 2
   # Run only Flyway using the platform image. After the Job completes successfully,

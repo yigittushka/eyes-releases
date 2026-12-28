@@ -356,6 +356,7 @@
 {{- fail (printf "Unsupported control character in platform environment variable %s" .name) -}}
 {{- end -}}
 {{- $name := .name | upper | replace "_" "" | trimPrefix "PLATFORM" -}}
+{{- if eq $name "EYESSINGLERECREATE" -}}{{- fail "EYES_SINGLE_RECREATE is derived from the platform rollout strategy" -}}{{- end -}}
 {{- if eq $name "EYESSCANREGISTRYMODE" -}}{{- fail "Use scanner.registryMode instead of platform.extraEnv" -}}{{- end -}}
 {{- if has $name (list "REGISTRYCHECKTOKEN" "REGISTRYPUBLISHTOKEN" "EYESSCANRUNNERTOKEN" "EYESSCANEVENTTOKEN") -}}
 {{- if hasKey $tokens $name -}}{{- fail (printf "duplicate manifest token variable %s" .name) -}}{{- end -}}
@@ -382,6 +383,8 @@
 {{- if $argo -}}
 {{- $components = list "platform" "upgrade" "upgrade-check" -}}
 {{- $env = append $env (dict "name" "EYES_ARGO_SYNC" "value" "true") -}}
+{{- else if and (eq $p.upgradeMode "Standard") (eq (int $p.replicas) 1) (eq $strategy "Recreate") -}}
+{{- $env = append $env (dict "name" "EYES_SINGLE_RECREATE" "value" "true") -}}
 {{- end -}}
 {{- range $component := $components -}}
 {{- $check := eq $component "upgrade-check" -}}
