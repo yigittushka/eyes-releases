@@ -27,6 +27,8 @@
 
 При `INVALID stage=LAYER` поле `detail` различает ошибку дескриптора (`LAYER_DESCRIPTOR`), несовпадение размера (`LAYER_SIZE`) или digest (`LAYER_DIGEST`), ошибку архива tar (`LAYER_ARCHIVE`) или распаковки gzip (`LAYER_COMPRESSION`), превышение лимита сканера (`LAYER_LIMIT`) и нехватку места (`LAYER_STORAGE`). Сканер останавливает автоматические повторы для этой сборки. После устранения причины запустите повтор вручную.
 
+Если манифест JVM превышает 4 МиБ, раннер передаёт `INVALID stage=READER detail=MANIFEST_TOO_LARGE`. Задание блокируется без повторной загрузки образа. Обновляйте раннер и JVM-ридер вместе. При запуске ридера раннер сам задаёт `EYES_READER_PROTOCOL=1` и распознаёт код выхода `65` для этого случая. При обычном запуске CLI сохраняется код `2`.
+
 Если сам исполнитель не может связаться с Eyes, посмотрите строку `Eyes connection failed`. Код `DNS` означает ошибку разрешения имени, `TLS_CERTIFICATE` — проверки сертификата, `TLS` — другую ошибку TLS. Сетевые ошибки различаются по кодам `TIMEOUT`, `CONNECTION_REFUSED`, `CONNECTION_RESET` и `UNREACHABLE`. Если причина неизвестна, остаётся тип исключения. Адреса, текст ответов и параметры запросов в журнал не попадают.
 
 Для новых статусов обновите платформу с миграцией V95, консоль и `eyes-runner`. Старые ошибки сохранят прежний объём данных до следующей попытки. В очереди не сохраняются тело ответа и заголовки реестра.
@@ -39,7 +41,7 @@
 
 ## 0. Запуск через OCI-контейнер `eyes-scanner` (без установки бинарников на агент)
 
-Если образ `eyes-scanner:0.2.20` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
+Если образ `eyes-scanner:0.2.21` отзеркалирован в корпоративный реестр (внутри distroless-образа уже собраны роутер `eyes-scanner`, `eyes-reader-job.py` и сканеры `jvm`, `go`, `dotnet`, `python`, а сертификаты CA автоматически подхватываются из `/etc/eyes/ca`), любой шаг ниже выполняется одним `docker run`:
 
 ```bash
 # Публикация манифеста сервиса за стендом (автодетект .jar / .dll / go.mod / pyproject.toml):
@@ -47,7 +49,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.20 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.21 \
   publish --input /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \
     --environment test1
@@ -57,7 +59,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m,mo
   -v "$PWD:/work:ro" \
   -v /path/to/corp-ca:/etc/eyes/ca:ro \
   -e EYES_TOKEN \
-  registry-mirror.example.test/eyes/eyes-scanner:0.2.20 \
+  registry-mirror.example.test/eyes/eyes-scanner:0.2.21 \
   publish-build \
     --jar /work/build/libs/app.jar \
     --platform https://eyes.example.test/platform \

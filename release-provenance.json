@@ -1,23 +1,23 @@
 {
-  "version": "0.2.20",
-  "revision": "2dde2ee4b1ca44f2b01696ee4a4ca7b10b0b8bc7",
+  "version": "0.2.21",
+  "revision": "5d896b7164b4549992df88ff7911cafcccc669a9",
   "platforms": [
     "linux/amd64"
   ],
   "images": {
-    "docker.io/yigitturdeiv/eyes-platform:0.2.20": "sha256:6567ff0d24ad60715b58239c9f9abb0f2bb40c946f1d13f65e914f66f6337bf5",
-    "docker.io/yigitturdeiv/eyes-console:0.2.20": "sha256:0c66369869a43487d6cc676a1eca34958e52d46469e009cbee5822856ffd92ee",
-    "docker.io/yigitturdeiv/eyes-scanner:0.2.20": "sha256:e1819b089bf70d49eab669d1e63a657a5ee1fecd20c02ab0396ba8615bb222b9"
+    "docker.io/yigitturdeiv/eyes-platform:0.2.21": "sha256:13730d370f11646e0a5eee0601a4c93eaad4723005ca00e72a91fc763b15f28a",
+    "docker.io/yigitturdeiv/eyes-console:0.2.21": "sha256:e6888d350358d0e9db388906c7016b53931dca0a6493941f41cecb3137aded51",
+    "docker.io/yigitturdeiv/eyes-scanner:0.2.21": "sha256:3c9a38adf6ed2c35bc6a8cac28ef27a551a497ddfd73799fe8f14e190b1db172"
   },
   "assets": [
     {
-      "digest": "sha256:21e18c21a23b67fd4a0f991eb210987bbdfb141433e16239488476373636a26d",
-      "name": "eyes-0.2.20-amd64.tar.gz",
-      "size": 268864472
+      "digest": "sha256:f52a976d65d6e72125b7ab4ec7ce7a3ab935a3688484dc91a1e9a24578708160",
+      "name": "eyes-0.2.21-amd64.tar.gz",
+      "size": 269272791
     },
     {
-      "digest": "sha256:071b9eebbbab78aebcb1b03c623488423bec1e67bf787342535b81c25ab13cb6",
-      "name": "eyes-0.2.20-amd64.tar.gz.sha256",
+      "digest": "sha256:ed84f67fc68c99116e03d0839fa361f49d714ba6e8196eba33f64187d65f10b6",
+      "name": "eyes-0.2.21-amd64.tar.gz.sha256",
       "size": 91
     }
   ]
