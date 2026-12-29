@@ -559,9 +559,18 @@ spec:
         - name: {{ $component }}
           image: {{ include "eyes.image" (dict "root" $ "image" $p.image) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
-          {{- if and (not $migrate) $p.nativeImage (gt (int64 $p.nativeMaxHeapFreeMiB) 0) }}
+          {{- if and (not $migrate) $p.nativeImage }}
+          {{- $free := int64 $p.nativeMaxHeapFreeMiB }}
+          {{- $young := int64 $p.nativeMaxYoungMiB }}
+          {{- if or $free $young }}
           args:
-            - "-XX:MaxHeapFree={{ mul (int64 $p.nativeMaxHeapFreeMiB) 1048576 }}"
+            {{- if $free }}
+            - "-XX:MaxHeapFree={{ mul $free 1048576 }}"
+            {{- end }}
+            {{- if $young }}
+            - "-Xmn{{ $young }}m"
+            {{- end }}
+          {{- end }}
           {{- end }}
           {{- if $migrate }}
           env:

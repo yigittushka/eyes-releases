@@ -25,6 +25,7 @@
             "extraEnv": { "type": "array", "items": { "$ref": "#/definitions/envVar" } },
             "nativeImage": { "type": "boolean" },
             "nativeMaxHeapFreeMiB": { "type": "integer", "minimum": 0, "maximum": 2048 },
+            "nativeMaxYoungMiB": { "type": "integer", "minimum": 0, "maximum": 2048 },
             "jvmReleaseIdleMemory": { "type": "boolean" },
             "upgradeMode": { "enum": ["Standard", "ArgoSync"] },
             "migrationJob": { "type": "boolean" },
@@ -54,6 +55,7 @@
             "progressDeadlineSeconds": false,
             "nativeImage": false,
             "nativeMaxHeapFreeMiB": false,
+            "nativeMaxYoungMiB": false,
             "jvmReleaseIdleMemory": false
           }
         }
@@ -1409,6 +1411,7 @@
         "extraEnv": true,
         "nativeImage": true,
         "nativeMaxHeapFreeMiB": true,
+        "nativeMaxYoungMiB": true,
         "jvmReleaseIdleMemory": true,
         "upgradeMode": true,
         "migrationJob": true,

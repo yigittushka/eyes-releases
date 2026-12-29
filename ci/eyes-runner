@@ -73,15 +73,16 @@ VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]
 
 
 class Failure(Exception):
-    def __init__(self, reason, detail=""):
+    def __init__(self, reason, detail="", *, http_status=None):
         super().__init__(reason)
         self.detail = detail
+        self.http_status = http_status
 
 
 def limit_exceeded(what):
     # INVALID stops retries on existing Eyes platforms. Never log names or values from the archive.
     print("Eyes scan limit exceeded:", what, file=sys.stderr)
-    raise Failure("INVALID")
+    raise Failure("INVALID", "LAYER_LIMIT")
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -239,6 +240,14 @@ class ScanStats:
     known_layers: set = field(default_factory=set)
     irrelevant_layers: list = field(default_factory=list)
 
+    def failure(self, reason, detail="", http_status=None):
+        message = f"{reason} stage={self.stage}"
+        if http_status is not None and 300 <= http_status <= 599:
+            message += f" http={http_status}"
+        if detail:
+            message += " detail=" + detail
+        return message
+
     def summary(self, prepare_time, reader_time, manifest_bytes):
         # Only numeric counters go to the log. Never log image paths or registry credentials.
         return (f"layers={self.layers_read}/{self.layers_total} wire_bytes={self.wire_bytes} "
@@ -277,8 +286,8 @@ class LayerBody:
                 data = bytes(buffer)
             self.stats.network_time += time.monotonic() - start
         self.remaining -= len(data)
-        if self.remaining < 0 or (size and not data and self.remaining):
-            raise Failure("INVALID")
+        if self.remaining < 0 or (len(data) < size and self.remaining):
+            raise Failure("INVALID", "LAYER_SIZE")
         self.sha.update(data)
         return data
 
@@ -305,20 +314,22 @@ class LayerInfo(tarfile.TarInfo):
             raise  # normal zero block
         except tarfile.HeaderError:
             # Otherwise tarfile can silently treat a corrupt header after the first file as EOF.
-            raise Failure("INVALID") from None
+            raise Failure("INVALID", "LAYER_ARCHIVE") from None
 
     def _proc_member(self, archive):
         # Recent Python releases no longer call frombuf/fromtarfile on nested headers.
         # Every record still passes here before the parser reads its payload.
-        if self.size < 0 or (self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
-                                           tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK) and self.size > CHUNK):
-            raise Failure("INVALID")
+        if self.size < 0:
+            raise Failure("INVALID", "LAYER_ARCHIVE")
+        if self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
+                         tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK) and self.size > CHUNK:
+            raise Failure("INVALID", "LAYER_LIMIT")
         if self.type == tarfile.GNUTYPE_SPARSE:
             raise Failure("UNSUPPORTED")
         # Extended records recursively read the next header before returning the current member.
         depth = getattr(archive, "extension_depth", 0)
         if depth > 8 or len(archive.pax_headers) > 256:
-            raise Failure("INVALID")
+            raise Failure("INVALID", "LAYER_LIMIT")
         archive.extension_depth = depth + 1
         try:
             return super()._proc_member(archive)
@@ -336,21 +347,25 @@ def members(archive):
         if item is None:
             return
         archive.members.clear()  # Python 3.11/3.12 cache even in pipe mode.
-        if len(item.name) > 4096 or not 0 <= item.size <= archive.expanded_limit or item.issparse():
-            raise Failure("INVALID")
+        if len(item.name) > 4096 or item.size > archive.expanded_limit:
+            raise Failure("INVALID", "LAYER_LIMIT")
         path = PurePosixPath(item.name)
-        if path.is_absolute() or ".." in path.parts or len(path.parts) > 128:
-            raise Failure("INVALID")
+        if item.size < 0 or item.issparse() or path.is_absolute() or ".." in path.parts:
+            raise Failure("INVALID", "LAYER_ARCHIVE")
+        if len(path.parts) > 128:
+            raise Failure("INVALID", "LAYER_LIMIT")
         yield item, path
-    raise Failure("INVALID")
+    raise Failure("INVALID", "LAYER_LIMIT")
 
 
 def layer_descriptor(layer, cap):
     sha = layer.get("digest", "") if isinstance(layer, dict) else ""
     size = layer.get("size") if isinstance(layer, dict) else None
     if (not isinstance(sha, str) or not DIGEST.fullmatch(sha) or type(size) is not int
-            or not 0 < size <= cap or "urls" in layer):
-        raise Failure("INVALID")
+            or size <= 0 or "urls" in layer):
+        raise Failure("INVALID", "LAYER_DESCRIPTOR")
+    if size > cap:
+        raise Failure("INVALID", "LAYER_LIMIT")
     return sha, size
 
 
@@ -377,9 +392,11 @@ def layer_archive(base, auth, layer, cap, stats, fetch=None):
             # letting the caller use any staged files. Reject hidden data after the tar end marker.
             while chunk := archive.fileobj.read(CHUNK):
                 if chunk.strip(b"\0"):
-                    raise Failure("INVALID")
-        if body.remaining or body.read(1) or "sha256:" + body.sha.hexdigest() != sha:
-            raise Failure("INVALID")
+                    raise Failure("INVALID", "LAYER_ARCHIVE")
+        if body.remaining or body.read(1):
+            raise Failure("INVALID", "LAYER_SIZE")
+        if "sha256:" + body.sha.hexdigest() != sha:
+            raise Failure("INVALID", "LAYER_DIGEST")
     stats.layers_time += time.monotonic() - start
     stats.layers_read += 1
     stats.wire_bytes += size
@@ -441,7 +458,7 @@ def read_layer(archive, target, output, cap, web=None):
             raise Failure("UNSUPPORTED")
         if path == wanted:
             if found or not item.isreg() or item.size == 0:
-                raise Failure("INVALID")
+                raise Failure("INVALID", "LAYER_ARCHIVE")
             if item.size > cap:
                 limit_exceeded("selected JAR")
             with archive.extractfile(item) as jar, output.open("xb") as dst:
@@ -818,7 +835,7 @@ def label(labels, names, kind):
     return None
 
 
-def pull_token(registry, repo, auth, challenge, fetch=None):
+def pull_token(registry, repo, auth, challenge, fetch=None, stats=None):
     """One same-origin registry v2 token exchange. Never copy scope or redirects from the challenge."""
     fetch = fetch or open_url
     try:
@@ -836,7 +853,10 @@ def pull_token(registry, repo, auth, challenge, fetch=None):
         query = {"scope": "repository:" + repo + ":pull"}
         if fields.get("service"):
             query["service"] = fields["service"]
-        with fetch(realm + "?" + parse.urlencode(query), auth) as response:
+        url = realm + "?" + parse.urlencode(query)
+        if stats is not None:
+            stats.stage = "TOKEN"
+        with fetch(url, auth) as response:
             raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError()
@@ -851,7 +871,7 @@ def pull_token(registry, repo, auth, challenge, fetch=None):
         raise Failure("DENIED") from None
 
 
-def registry_manifest(base, repo, digest, auth, docker_auth, fetch):
+def registry_manifest(base, repo, digest, auth, docker_auth, fetch, stats):
     url = base + "/v2/" + repo + "/manifests/" + digest
     try:
         response = fetch(url, auth, accept=ACCEPT)
@@ -861,12 +881,18 @@ def registry_manifest(base, repo, digest, auth, docker_auth, fetch):
         with err:
             challenge = (err.headers or {}).get("WWW-Authenticate", "")
         try:
-            auth = pull_token(base, repo, auth, challenge, fetch)
+            auth = pull_token(base, repo, auth, challenge, fetch, stats)
+        except Failure:
+            # A rejected challenge ends the manifest request. No token request was made.
+            if stats.stage == "IMAGE":
+                raise Failure("DENIED", http_status=err.code) from None
+            raise
         except error.HTTPError as token_error:
             if token_error.code != 404:
                 raise
             token_error.close()
-            raise Failure("MISSING", "TOKEN_ENDPOINT_MISSING") from None
+            raise Failure("MISSING", "TOKEN_ENDPOINT_MISSING", http_status=token_error.code) from None
+        stats.stage = "IMAGE"
         response = fetch(url, auth, accept=ACCEPT)
     with response, io.BytesIO() as buffer:
         copy_checked(response, buffer, 4 * MIB, digest)
@@ -933,20 +959,20 @@ def image_document(raw):
     return value
 
 
-def resolve_registry_image(url, repo, digest, credentials, docker_auth, platform, fetch):
+def resolve_registry_image(url, repo, digest, credentials, docker_auth, platform, fetch, stats):
     """Resolve an index and child on the same route. A missing child may exist on the next mirror."""
-    manifest, auth = registry_manifest(url, repo, digest, credentials, docker_auth, fetch)
+    manifest, auth = registry_manifest(url, repo, digest, credentials, docker_auth, fetch, stats)
     doc = image_document(manifest)
     if (doc.get("mediaType") in INDEX_MEDIA_TYPES
             or (not doc.get("layers") and isinstance(doc.get("manifests"), list))):
         child = select_index_manifest(doc, platform)
         try:
-            manifest, auth = registry_manifest(url, repo, child, auth, False, fetch)
+            manifest, auth = registry_manifest(url, repo, child, auth, False, fetch, stats)
         except error.HTTPError as err:
             if err.code != 401 or not docker_auth:
                 raise
             err.close()
-            manifest, auth = registry_manifest(url, repo, child, credentials, True, fetch)
+            manifest, auth = registry_manifest(url, repo, child, credentials, True, fetch, stats)
         doc = image_document(manifest)
         if doc.get("artifactType") or doc.get("mediaType", IMAGE_MEDIA_TYPES[0]) not in IMAGE_MEDIA_TYPES:
             raise Failure("UNSUPPORTED")
@@ -984,19 +1010,21 @@ def artifact(job, config, work, stats=None):
         stats.selected_bytes, stats.files = out.stat().st_size, 1
         return {**result, "jar": out}
     stats.stage = "IMAGE"
+    missing_status = None
     for origin_url, candidate_auth in registry_bases(src, tag):
         try:
             doc, auth = resolve_registry_image(origin_url, repo, digest, candidate_auth, src.get("dockerAuth", False),
-                                               src.get("platform") or config.get("platform"), fetch)
+                                               src.get("platform") or config.get("platform"), fetch, stats)
         except error.HTTPError as err:
             if err.code == 404:
+                missing_status = err.code
                 err.close()
                 continue
             raise
         base = origin_url + "/v2/" + repo
         break
     else:
-        raise Failure("MISSING", "IMAGE_MISSING")
+        raise Failure("MISSING", "IMAGE_MISSING", http_status=missing_status)
     image_config = {}
     reference = doc.get("config")
     if reference is not None:
@@ -1180,25 +1208,31 @@ def scan_child():
         return "OK " + summary + "\n" + " ".join(stats.irrelevant_layers)
     except Failure as err:
         detail = err.detail or ("JVM_INPUT_MISSING" if str(err) == "MISSING" and stats.stage == "LAYER" else "")
-        return str(err) + (" stage=" + stats.stage + (" detail=" + detail if detail else ""))
+        return stats.failure(str(err), detail, err.http_status)
     except error.HTTPError as err:
-        reason = {401:"DENIED", 403:"DENIED", 404:"MISSING", 429:"RATE_LIMIT"}.get(err.code, "NETWORK")
-        detail = " detail=" + stats.stage + "_MISSING" if err.code == 404 else ""
-        return f"{reason} stage={stats.stage} http={err.code}{detail}"
-    except (ValueError, KeyError, TypeError, tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError):
-        return "INVALID stage=" + stats.stage
+        with err:
+            reason = {401:"DENIED", 403:"DENIED", 404:"MISSING", 429:"RATE_LIMIT"}.get(err.code, "NETWORK")
+            detail = stats.stage + "_MISSING" if err.code == 404 else ""
+            return stats.failure(reason, detail, err.code)
+    except (gzip.BadGzipFile, zlib.error, EOFError):
+        return stats.failure("INVALID", "LAYER_COMPRESSION" if stats.stage == "LAYER" else "")
+    except tarfile.TarError:
+        return stats.failure("INVALID", "LAYER_ARCHIVE" if stats.stage == "LAYER" else "")
+    except (ValueError, KeyError, TypeError):
+        return stats.failure("INVALID")
     except (FileNotFoundError, PermissionError, subprocess.CalledProcessError):
-        return "SCANNER"
+        return stats.failure("SCANNER")
     except MemoryError:
         print("Eyes scan limit exceeded: input parser memory", file=sys.stderr)
-        return "INVALID"
+        return stats.failure("INVALID", "LAYER_LIMIT" if stats.stage == "LAYER" else "")
     except OSError as err:
         if err.errno in (errno.ENOSPC, errno.EDQUOT, errno.ENOMEM):
             print("Eyes scan limit exceeded: workspace or memory", file=sys.stderr)
-            return "INVALID"
-        return "NETWORK"
+            detail = "LAYER_LIMIT" if err.errno == errno.ENOMEM else "LAYER_STORAGE"
+            return stats.failure("INVALID", detail if stats.stage == "LAYER" else "")
+        return stats.failure("NETWORK")
     except http.client.HTTPException:
-        return "NETWORK"
+        return stats.failure("NETWORK")
 
 
 MARKER = ".eyes-runner-v1"
@@ -1551,12 +1585,47 @@ def publication_problem(response):
     return "PUBLISH_REJECTED"
 
 
+def failure_params(stats):
+    # Only forward bounded child diagnostics. PUBLISH is known only to the parent.
+    params = {}
+    if detail := re.search(r"(?:^| )detail=([A-Z_]{1,40})(?: |$)", stats):
+        params["detail"] = detail[1]
+    if stage := re.match(r"stage=(SOURCE|IMAGE|CONFIG|LAYER|TOKEN|ARTIFACT|LAYOUT|READER)(?: |$)", stats):
+        params["stage"] = stage[1]
+        if stage[1] in ("IMAGE", "CONFIG", "LAYER", "TOKEN", "ARTIFACT"):
+            if status := re.search(r" http=([3-5][0-9]{2})(?: |$)", stats):
+                params["httpStatus"] = int(status[1])
+    return params
+
+
 def build_ref(service, digest):
     # Same build identity as DiagnosticLog.buildRef. Never derive this from a lease or credentials.
     if (not isinstance(service, str) or not SERVICE.fullmatch(service)
             or not isinstance(digest, str) or not DIGEST.fullmatch(digest)):
         return "unknown"
     return hashlib.sha256(("eyes.build.v2:" + service + ":" + digest).encode("ascii")).hexdigest()[:32]
+
+
+def connection_code(err):
+    # Never log the URL, certificate, server message or exception arguments.
+    if isinstance(err, error.HTTPError):
+        return err.code
+    cause = err.reason if isinstance(err, error.URLError) else err
+    if isinstance(cause, socket.gaierror):
+        return "DNS"
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return "TLS_CERTIFICATE"
+    if isinstance(cause, ssl.SSLError):
+        return "TLS"
+    if isinstance(cause, TimeoutError):
+        return "TIMEOUT"
+    if isinstance(cause, ConnectionRefusedError):
+        return "CONNECTION_REFUSED"
+    if isinstance(cause, ConnectionResetError):
+        return "CONNECTION_RESET"
+    if isinstance(cause, OSError) and cause.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH):
+        return "UNREACHABLE"
+    return type(err).__name__
 
 
 class Runner:
@@ -1595,7 +1664,7 @@ class Runner:
             config = task_config(job, self.config)
         except Failure as err:
             detail = err.detail if err.detail in ("REGISTRY_NOT_CONFIGURED", "REPOSITORY_NOT_CONFIGURED") else ""
-            self.post("fail", lease=lease, reason=str(err), **({"detail": detail} if detail else {}))
+            self.post("fail", lease=lease, reason=str(err), stage="SOURCE", **({"detail": detail} if detail else {}))
             if str(err) == "SOURCE":
                 print("eyes.scan", reference, "SOURCE", "stage=SOURCE", "detail=" + (detail or "CHECK_IMAGE_AND_CREDENTIALS"), flush=True)
             return False
@@ -1604,7 +1673,7 @@ class Runner:
                 # A revoked or superseded lease must fail before the child can contact the registry.
                 self.post("renew", lease=lease)
                 if time.monotonic() >= deadline:
-                    self.post("fail", lease=lease, reason="TIMEOUT")
+                    self.post("fail", lease=lease, reason="TIMEOUT", stage="SOURCE")
                     return False
             # Separate process group: one hard deadline for download, unpacking and the scanner.
             proc = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "_task"], cwd=tmp, pass_fds=(lock,),
@@ -1637,9 +1706,8 @@ class Runner:
                     proc.wait()
             publishing = time.monotonic()
             if result != "OK":
-                # Older platforms ignore the extra parameter and keep the broad reason.
-                detail = re.search(r"(?:^| )detail=([A-Z_]{1,40})(?: |$)", stats)
-                self.post("fail", lease=lease, reason=result, **({"detail": detail[1]} if detail else {}))
+                # Older platforms ignore the extra parameters and keep the broad reason.
+                self.post("fail", lease=lease, reason=result, **failure_params(stats))
             else:
                 try:
                     self.post("complete", (Path(tmp)/"manifest.json").read_bytes(), lease=lease)
@@ -1649,7 +1717,7 @@ class Runner:
                     with err:
                         detail = publication_problem(err)
                     stats += f" stage=PUBLISH http={err.code} detail={detail}"
-                    self.post("fail", lease=lease, reason="INVALID", detail=detail)
+                    self.post("fail", lease=lease, reason="INVALID", detail=detail, stage="PUBLISH", httpStatus=err.code)
                     result = "INVALID"
             published = time.monotonic()
         finished = time.monotonic()
@@ -1712,7 +1780,7 @@ class Runner:
                     success = self.drain(pool)
                 return 0 if success or self.vm and not self.once else 1
             except (OSError, ValueError, error.URLError, http.client.HTTPException) as err:
-                code = getattr(err, "code", type(err).__name__)
+                code = connection_code(err)
                 hint = {401: "check runner token", 403: "check runner token", 404: "check EYES_PLATFORM_URL",
                         409: "check registry mode, dispatch ID and agent wait time"}.get(code, "check Eyes connectivity and CA")
                 print("Eyes connection failed", code, hint, file=sys.stderr)

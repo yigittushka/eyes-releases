@@ -46,6 +46,8 @@ platform:
   # Free memory retained by native Serial GC after collection. Zero uses the image default.
   # Does not reduce the maximum heap or the pod's memory limit.
   nativeMaxHeapFreeMiB: 32
+  # Limit the native server's young generation during bursts. Zero restores automatic sizing.
+  nativeMaxYoungMiB: 64
   # Java 21 HotSpot with G1. Return spare heap after bursts, at some additional GC cost.
   # Applies to the JVM server only. The heap ceiling and pod limits stay unchanged.
   jvmReleaseIdleMemory: false

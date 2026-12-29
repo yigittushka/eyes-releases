@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Eyes 0.2.19 — Офлайн-конфигуратор установки</title>
+  <title>Eyes 0.2.20 — Офлайн-конфигуратор установки</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -211,7 +211,7 @@
         </div>
         <div>
           <div class="title-row">
-            <h1 id="pageTitle">Установка Eyes 0.2.19</h1>
+            <h1 id="pageTitle">Установка Eyes 0.2.20</h1>
             <span class="pill" id="platformBadge">linux/amd64 · offline</span>
           </div>
           <p class="subtitle">Офлайн-конфигуратор без внешних запросов. Ключи и пароли остаются в вашем хранилище секретов.</p>
@@ -644,7 +644,7 @@
 
   <script type="application/json" id="bundleReaders">{"jvm": {"file": "readers/eyes-reader-jvm", "platform": "linux/amd64"}, "go": {"file": "readers/eyes-reader-go", "platform": "linux/amd64"}, "python": {"file": "readers/eyes-reader-python.pyz", "platform": "any-python3.9+"}, "typescript": {"file": "readers/eyes-reader-typescript.tar.gz", "platform": "any-node22+"}, "dotnet": {"file": "readers/eyes-reader-dotnet", "platform": "linux/amd64"}}</script>
   <script>
-    const VERSION = '0.2.19'.startsWith('{{') ? '0.2.19' : '0.2.19';
+    const VERSION = '0.2.20'.startsWith('{{') ? '0.2.20' : '0.2.20';
     const PLATFORMS = 'linux/amd64'.startsWith('{{') ? 'linux/amd64' : 'linux/amd64';
 
     document.getElementById('pageTitle').textContent = `Установка Eyes ${VERSION}`;
@@ -1203,49 +1203,55 @@
     }
 
     const probeTools = 'Для автоматической проверки нужны curl и один из инструментов — jq или python3.';
-    const upgradeTitle = 'Обновление существующей БД до V94';
+    const latestMigration = '95'.startsWith('{{') ? '95' : '95';
+    const upgradeTitle = `Обновление существующей БД до V${latestMigration}`;
     const firstInstall = 'Этот шаг предназначен для первой установки. При обновлении следуйте разделу 7 INSTALL.md. ';
 
     function upgradeSteps(mode) {
       const compose = mode === 'compose';
       const argo = mode === 'argocd';
+      const grants = 'Проверьте права рабочей роли Platform на таблицу scan_failure_response — SELECT, INSERT и UPDATE. Если прав не хватает, выдайте их до запуска.';
       const preparation = [
-        `Сверьте версию схемы и совместимость с разделом 7 INSTALL.md. Для перехода с 0.2.15–0.2.17 со схемой V92 на ${VERSION} нужны V93 и V94. Сохраните резервную копию PostgreSQL и проверьте восстановление в отдельной БД. ` +
+        `Сверьте версию схемы и совместимость с разделом 7 INSTALL.md. Для перехода с 0.2.15–0.2.17 со схемой V92 нужны V93–V${latestMigration}. Если установлена V94, начните с V95. Новая таблица scan_failure_response хранит этап и код ответа при ошибке сканирования. Сохраните резервную копию PostgreSQL и проверьте восстановление в отдельной БД. ` +
           (argo ? 'До любых изменений отключите автосинхронизацию действующего Application. Шаблон первой установки с автоматической синхронизацией не применяйте.' :
             'Не выполняйте команды первой установки для существующей БД.'),
         'Для перехода через V75, V82, V87–V91 или V93 выделите окно обслуживания. Закройте доступ пользователей и клиентов API. Приостановите публикации CI, выдачу сканирований, фоновые задания, автомасштабирование и автоматическую синхронизацию GitOps. Дождитесь завершения запросов и сканирований. Остановите внешних исполнителей. При переходе через V87–V91 приостановите очистку SNAPSHOT и сигналы Debezium на всё окно.',
         'Для V83–V86 подключайтесь к PostgreSQL напрямую или через пул в режиме сессий. Остановите прежние реплики в других кластерах и исключите их повторный запуск.',
       ];
       const automatic = compose ? [] : [
-        ...(argo ? ['Мастер формирует обычный режим Standard. Если уже выбран platform.upgradeMode: ArgoSync, проверьте требования раздела «ArgoSync» в HELM-VALUES.md. Оба хука требуют поддержки в образе Platform, которой в 0.2.17 ещё нет. Сохраните одну реплику в настройках, выполните полный Sync и дождитесь успешного PostSync.'] : []),
-        'В Standard при platform.replicas: 1 и platform.updateStrategy: Recreate (или Auto) новый чарт и поддерживающая Platform выполняют миграции при старте без отдельного Job. В образе 0.2.18 этой возможности ещё нет. Нужны выделенная БД с одним владельцем, права DDL и прямое либо сеансовое подключение с закрытием прежних сессий. Обновите чарт и образы вместе. Kubernetes остановит старый под. При отказе приостановите обновление и проверьте сессии, сроки заданий и историю Flyway до повтора.',
+        ...(argo ? ['Для отдельной роли миграций перейдите к ручному порядку ниже. Мастер формирует обычный режим Standard. Если уже выбран platform.upgradeMode: ArgoSync, проверьте требования раздела «ArgoSync» в HELM-VALUES.md. Оба хука требуют поддержки в образе Platform, которой в 0.2.17 ещё нет. Сохраните одну реплику в настройках, выполните полный Sync и дождитесь успешного PostSync.'] : []),
+        'Если для миграций нужна отдельная роль, следуйте ручному порядку ниже. В Standard при platform.replicas: 1 и platform.updateStrategy: Recreate (или Auto) новый чарт и поддерживающая Platform выполняют миграции при старте без отдельного Job. В образе 0.2.18 этой возможности ещё нет. Нужны выделенная БД с одним владельцем, права DDL и прямое либо сеансовое подключение с закрытием прежних сессий. Обновите чарт и образы вместе. Kubernetes остановит старый под. При отказе приостановите обновление и проверьте сессии, сроки заданий и историю Flyway до повтора.',
       ];
       const manual = [
         (compose
           ? 'Остановите сервис командой docker compose stop platform. Оставьте PostgreSQL запущенным.'
-          : 'Используйте ручной порядок при нескольких репликах, явном RollingUpdate даже с одной репликой, отдельной роли миграций или отсутствии поддержки автоматического перехода. Отдельно примените новый чарт с platform.replicas: 0 и platform.migrationJob: false.') +
+          : 'Используйте ручной порядок при нескольких репликах, явном RollingUpdate даже с одной репликой, отдельной роли миграций или отсутствии поддержки автоматического перехода. Отдельно примените новый чарт в режиме Standard с platform.replicas: 0 и platform.migrationJob: false.') +
           ' Перед запуском миграции остановите все старые реплики во всех кластерах. Проверьте pg_stat_activity и внешние пулы. Пока есть сессии платформы, включая idle, или возможен её перезапуск, миграцию не начинайте.',
         compose
-          ? 'Сохраните исходный .env и параметры БД. Укажите новый образ в EYES_PLATFORM_IMAGE. Выполните docker compose run --rm --no-deps -e EYES_MIGRATE_ONLY=true platform. Успешный результат — код 0.'
-          : 'При platform.replicas: 0 включите platform.migrationJob: true. Задайте platform.progressDeadlineSeconds с запасом на все миграции. ' +
+          ? 'Сохраните исходный .env и параметры БД. Укажите новый образ в EYES_PLATFORM_IMAGE. Для общей роли выполните docker compose run --rm --no-deps -e EYES_MIGRATE_ONLY=true platform. Для отдельной роли миграций перед platform добавьте -e PLATFORM_DB_USER -e PLATFORM_DB_PASSWORD и передайте значения из защищённого окружения только на время команды. Успешный результат — код 0.'
+          : 'При platform.replicas: 0 подготовьте доступ к той же БД. Job и Deployment используют общие параметры. Для отдельной роли миграций сохраните рабочие настройки и укажите её Secret в database.secret.name, database.secret.usernameKey и database.secret.passwordKey. Если usernameKey пуст, смените database.username. ' +
+            'Включите platform.migrationJob: true. Задайте platform.progressDeadlineSeconds с запасом на все миграции. ' +
             (argo ? 'Выполните отдельную ручную синхронизацию.' : 'В Helm задайте --wait --wait-for-jobs и --timeout больше этого срока.') +
             ' Дождитесь статуса Complete у Job.',
         'При ошибке оставьте платформу остановленной. ' + (compose
           ? 'Проверьте вывод и устраните причину до повтора.'
           : 'Проверьте лог Job. После устранения причины удалите только неудачный Job перед повтором.'),
-        'Если миграции выполняет отдельная роль, проверьте права рабочей роли Platform до запуска. Для последовательности scan_reconcile_generation нужны USAGE и SELECT, для таблицы mixed_manifest_selection — SELECT, INSERT и UPDATE, для представлений scan_source и scan_approved_source — SELECT.',
-        (compose ? 'После успеха уберите EYES_MIGRATE_ONLY' : 'После успеха задайте platform.migrationJob: false и platform.replicas: 1') +
-          ' и запустите одну реплику Platform новой версии. Дождитесь её готовности и обновите Console.',
+        compose
+          ? 'После успеха уберите EYES_MIGRATE_ONLY и временные переменные роли миграций. Проверьте, что Platform снова использует рабочую роль.'
+          : 'После успеха сохраните platform.replicas: 0, задайте platform.migrationJob: false и верните ссылки рабочей роли, включая исходное имя пользователя. Примените изменения отдельным шагом.',
+        grants + ' Для последовательности scan_reconcile_generation нужны USAGE и SELECT, для таблицы mixed_manifest_selection — SELECT, INSERT и UPDATE, для представлений scan_source и scan_approved_source — SELECT.',
+        (compose ? 'Только после проверки запустите' : 'Только после проверки задайте platform.replicas: 1 и запустите') +
+          ' одну реплику Platform новой версии. Дождитесь её готовности и обновите Console.',
       ];
       const checkStep = preparation.length + automatic.length + manual.length + 1;
-      preparation[0] += ` Если все миграции по V94 включительно уже применены успешно, обновите ${compose ? 'образы' : 'чарт и образы'} без отдельной миграции.` +
+      preparation[0] += ` Если все миграции по V${latestMigration} включительно уже применены успешно, убедитесь, что выбрана рабочая роль. ${grants} Обновите ${compose ? 'образы' : 'чарт и образы'} без отдельной миграции.` +
         (argo ? ' Если выбран ArgoSync, выполните полный Sync и дождитесь успешного PostSync.' : '') +
         ` Затем перейдите к шагу ${checkStep}.`;
       return [
         ...preparation,
         ...automatic.map(path => path + ` После успешного запуска перейдите к шагу ${checkStep}.`),
         ...manual,
-        'Проверьте готовность API, успешные записи по V94 включительно в flyway_schema_history, очередь, вход, карту и историю манифестов. На копии БД повторный запуск должен сохранить данные и число миграций.',
+        `Проверьте готовность API, успешные записи по V${latestMigration} включительно в flyway_schema_history, очередь, вход, карту и историю манифестов. На копии БД повторный запуск должен сохранить данные и число миграций.`,
         'Только после проверки верните штатное число реплик. Сверьте версии и готовность всех компонентов, откройте доступ и возобновите задания, масштабирование и GitOps. Очистку и сигналы возобновляйте отдельно после проверок из раздела 7 INSTALL.md.',
       ];
     }
